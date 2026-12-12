@@ -75,7 +75,10 @@ pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
 
     let tracks = pairs.iter().map(|p| p.score).sum::<f64>() / local.len() as f64;
     let coverage = (local.len() as f64 / remote.len() as f64).min(1.0);
-    let title = text_similarity(album, &release.title);
+    // Asides count for half: "Phantom Anthem" should prefer the plain
+    // edition over "Phantom Anthem (instrumental)" when the tracks tie.
+    let title = 0.5 * text_similarity(album, &release.title)
+        + 0.5 * strsim::normalized_levenshtein(&normalize(album), &normalize(&release.title));
     let score = 0.70 * tracks + 0.15 * title + 0.15 * coverage;
     let unmatched = local.len() - pairs.len();
     pairs.sort_by_key(|p| (p.disc, p.position));
@@ -209,6 +212,16 @@ mod tests {
         assert!(s.score >= AUTO_ACCEPT, "{}", s.score);
         assert_eq!(s.unmatched, 0);
         assert_eq!(s.pairs[1].track_id, "b");
+    }
+
+    #[test]
+    fn plain_edition_beats_variant_with_same_tracks() {
+        let mut plain = remote(&[("Battery", 312_000)]);
+        plain.title = "Phantom Anthem".into();
+        let mut variant = plain.clone();
+        variant.title = "Phantom Anthem (instrumental)".into();
+        let l = [local("a", 1, "Battery", 312_000)];
+        assert!(score("Phantom Anthem", &l, &plain).score > score("Phantom Anthem", &l, &variant).score);
     }
 
     #[test]

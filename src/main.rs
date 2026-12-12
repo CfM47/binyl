@@ -36,6 +36,8 @@ enum Command {
         #[arg(default_value = "")]
         query: String,
     },
+    /// Library totals and where metadata needs work
+    Stats,
 }
 
 fn main() -> Result<()> {
@@ -50,5 +52,6 @@ fn main() -> Result<()> {
         Command::Scan { path } => commands::scan::run(&mut conn, &path),
         Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
         Command::Show { query } => commands::show::run(&conn, &query),
+        Command::Stats => commands::stats::run(&conn),
     }
 }

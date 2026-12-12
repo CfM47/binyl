@@ -19,7 +19,7 @@ struct Report {
     errors: Vec<(PathBuf, String)>,
 }
 
-pub fn run(conn: &mut Connection, root: &Path) -> Result<()> {
+pub fn run(conn: &mut Connection, root: &Path, force: bool) -> Result<()> {
     let root = root.canonicalize()?;
     let files: Vec<PathBuf> = walkdir::WalkDir::new(&root)
         .sort_by_file_name()
@@ -60,6 +60,7 @@ pub fn run(conn: &mut Connection, root: &Path) -> Result<()> {
             && *s == size
             && *m == mtime
             && status == "owned"
+            && !force
         {
             report.unchanged += 1;
             continue;
@@ -87,6 +88,14 @@ pub fn run(conn: &mut Connection, root: &Path) -> Result<()> {
     eprintln!("\rscanning {}/{}", files.len(), files.len());
 
     report.gone = mark_missing(&tx, &root, &seen, &now)?;
+    // Re-reading can move tracks to a corrected release or artist name,
+    // leaving the old spelling behind with nothing in it.
+    tx.execute("DELETE FROM releases WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = releases.id)", [])?;
+    tx.execute(
+        "DELETE FROM artists WHERE NOT EXISTS (SELECT 1 FROM releases r WHERE r.artist_id = artists.id)
+            AND NOT EXISTS (SELECT 1 FROM track_artists ta WHERE ta.artist_id = artists.id)",
+        [],
+    )?;
     tx.commit()?;
 
     println!(

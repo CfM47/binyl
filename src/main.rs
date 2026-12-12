@@ -28,6 +28,10 @@ enum Command {
     Scan {
         /// Folder to walk
         path: PathBuf,
+        /// Re-read every file, not only new or modified ones. Overwrites
+        /// catalog fields with what the files say
+        #[arg(long)]
+        force: bool,
     },
     /// List artists, or one artist's releases
     List {
@@ -84,7 +88,7 @@ fn main() -> Result<()> {
     let db_path = db::default_path()?;
     let mut conn = db::open(&db_path)?;
     match cli.command {
-        Command::Scan { path } => commands::scan::run(&mut conn, &path),
+        Command::Scan { path, force } => commands::scan::run(&mut conn, &path, force),
         Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
         Command::Show { query } => commands::show::run(&conn, &query),
         Command::Stats => commands::stats::run(&conn),

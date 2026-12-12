@@ -68,10 +68,21 @@ fn read_lofty(path: &Path) -> Result<FileTags> {
     // Real libraries are full of slightly broken frames (an empty TIPL, a
     // truncated comment). Keep whatever parses rather than losing the file.
     let options = ParseOptions::new().parsing_mode(ParsingMode::BestAttempt);
-    let file = Probe::open(path)?
-        .options(options)
-        .read()
-        .context("could not parse")?;
+    // Several ID3v2 tags stacked at the start: players read the first one,
+    // so read that one too, not whichever lofty settles on.
+    let file = match stacked_id3v2(path)? {
+        Some(stack) => {
+            let bytes = std::fs::read(path)?;
+            let mut first = bytes[..stack.first_end as usize].to_vec();
+            first.extend_from_slice(&bytes[stack.last_end as usize..]);
+            Probe::new(std::io::Cursor::new(first))
+                .guess_file_type()?
+                .options(options)
+                .read()
+        }
+        None => Probe::open(path)?.options(options).read(),
+    }
+    .context("could not parse")?;
     let props = file.properties();
     let mut out = FileTags {
         format: extension(path),
@@ -112,6 +123,43 @@ fn read_lofty(path: &Path) -> Result<FileTags> {
         }
     }
     Ok(out)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Stack {
+    /// Where the first tag ends and the last stacked one ends.
+    pub first_end: u64,
+    pub last_end: u64,
+    pub count: usize,
+}
+
+/// ID3v2 tags back to back at the start of the file, if more than one.
+/// Some rippers add a tag in front of the old one instead of replacing it.
+pub fn stacked_id3v2(path: &Path) -> Result<Option<Stack>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let (mut offset, mut count, mut first_end) = (0u64, 0usize, 0u64);
+    loop {
+        let mut header = [0u8; 10];
+        file.seek(SeekFrom::Start(offset))?;
+        if file.read_exact(&mut header).is_err() || &header[..3] != b"ID3" {
+            break;
+        }
+        let size = header[6..10]
+            .iter()
+            .fold(0u64, |acc, b| (acc << 7) | u64::from(b & 0x7f));
+        let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
+        offset += 10 + size + footer;
+        count += 1;
+        if count == 1 {
+            first_end = offset;
+        }
+    }
+    Ok((count > 1).then_some(Stack {
+        first_end,
+        last_end: offset,
+        count,
+    }))
 }
 
 fn read_ffprobe(path: &Path) -> Result<FileTags> {

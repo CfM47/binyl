@@ -11,6 +11,8 @@ use rusqlite::{Connection, params};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
+use crate::tags::{Stack, stacked_id3v2};
+
 /// What one file should say. `None` leaves the field as the file has it.
 #[derive(Debug, Default)]
 struct Wanted {
@@ -297,42 +299,6 @@ fn write_one(path: &Path, wanted: &Wanted, dry_run: bool) -> Result<Diff> {
         let _ = std::fs::remove_file(&work);
     }
     result
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Stack {
-    /// Where the first tag ends and the last stacked one ends.
-    first_end: u64,
-    last_end: u64,
-    count: usize,
-}
-
-/// ID3v2 tags back to back at the start of the file, if more than one.
-fn stacked_id3v2(path: &Path) -> Result<Option<Stack>> {
-    use std::io::{Read, Seek, SeekFrom};
-    let mut file = std::fs::File::open(path)?;
-    let (mut offset, mut count, mut first_end) = (0u64, 0usize, 0u64);
-    loop {
-        let mut header = [0u8; 10];
-        file.seek(SeekFrom::Start(offset))?;
-        if file.read_exact(&mut header).is_err() || &header[..3] != b"ID3" {
-            break;
-        }
-        let size = header[6..10]
-            .iter()
-            .fold(0u64, |acc, b| (acc << 7) | u64::from(b & 0x7f));
-        let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
-        offset += 10 + size + footer;
-        count += 1;
-        if count == 1 {
-            first_end = offset;
-        }
-    }
-    Ok((count > 1).then_some(Stack {
-        first_end,
-        last_end: offset,
-        count,
-    }))
 }
 
 /// Copy `from` to `to`, without the tags stacked behind the first one.

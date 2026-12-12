@@ -43,7 +43,9 @@ pub fn run(conn: &mut Connection, query: &str, dry_run: bool) -> Result<()> {
         let (before, changed) = apply_one(&tx, item, release)?;
         releases += 1;
         tracks += changed;
-        let year = original_year(release).map(|y| format!(" ({y})")).unwrap_or_default();
+        let year = original_year(release)
+            .map(|y| format!(" ({y})"))
+            .unwrap_or_default();
         println!(
             "{before}  →  {} - {}{year}  [{}], {changed} track(s)",
             punctuation(&release.artist()),
@@ -52,7 +54,9 @@ pub fn run(conn: &mut Connection, query: &str, dry_run: bool) -> Result<()> {
         );
     }
     if dry_run {
-        println!("\n{releases} release(s), {tracks} track(s) would change. Nothing written (--dry-run).");
+        println!(
+            "\n{releases} release(s), {tracks} track(s) would change. Nothing written (--dry-run)."
+        );
         tx.rollback()?;
     } else {
         tx.commit()?;
@@ -178,7 +182,9 @@ fn apply_one(tx: &Transaction, item: &Ready, release: &Release) -> Result<(Strin
         .iter()
         .flat_map(|m| {
             let count = m.track_count.max(m.tracks.len() as i64);
-            m.tracks.iter().map(move |t| ((m.position, t.position), (t, count)))
+            m.tracks
+                .iter()
+                .map(move |t| ((m.position, t.position), (t, count)))
         })
         .collect();
     let mut changed = 0;
@@ -187,7 +193,11 @@ fn apply_one(tx: &Transaction, item: &Ready, release: &Release) -> Result<(Strin
             continue;
         };
         // A track without its own credit is by the release's artist.
-        let credit = if track.artist_credit.is_empty() { &release.artist_credit } else { &track.artist_credit };
+        let credit = if track.artist_credit.is_empty() {
+            &release.artist_credit
+        } else {
+            &track.artist_credit
+        };
         tx.execute(
             "UPDATE tracks SET title = ?2, artist_credit = ?3, disc_no = ?4, track_no = ?5,
                     track_total = ?6, year = ?7, mbid = ?8
@@ -203,9 +213,15 @@ fn apply_one(tx: &Transaction, item: &Ready, release: &Release) -> Result<(Strin
                 track.recording.id
             ],
         )?;
-        tx.execute("DELETE FROM track_artists WHERE track_id = ?1", [&pair.track_id])?;
+        tx.execute(
+            "DELETE FROM track_artists WHERE track_id = ?1",
+            [&pair.track_id],
+        )?;
         let (main, featured) = split_musicbrainz(credit);
-        let roles = main.iter().map(|n| (n, "main")).chain(featured.iter().map(|n| (n, "featured")));
+        let roles = main
+            .iter()
+            .map(|n| (n, "main"))
+            .chain(featured.iter().map(|n| (n, "featured")));
         for (position, (named, role)) in roles.enumerate() {
             let id = artist(tx, named)?;
             tx.execute(

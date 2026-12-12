@@ -73,7 +73,10 @@ struct Report {
 
 impl Report {
     fn add(&mut self, folder: &str, kind: Kind, text: String) {
-        self.by_folder.entry(folder.to_string()).or_default().push(Issue { kind, text });
+        self.by_folder
+            .entry(folder.to_string())
+            .or_default()
+            .push(Issue { kind, text });
     }
 }
 
@@ -99,7 +102,11 @@ pub fn run(conn: &Connection, output: Option<&Path>) -> Result<()> {
     match output {
         Some(path) => {
             std::fs::write(path, &text)?;
-            println!("{} folder(s) with something to fix, written to {}", report.by_folder.len(), path.display());
+            println!(
+                "{} folder(s) with something to fix, written to {}",
+                report.by_folder.len(),
+                path.display()
+            );
         }
         None => print!("{text}"),
     }
@@ -130,11 +137,17 @@ fn local_tracks(conn: &Connection, release_id: i64) -> Result<Vec<LocalTrack>> {
 }
 
 fn parent(path: &str) -> String {
-    Path::new(path).parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+    Path::new(path)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 fn file_name(path: &str) -> String {
-    Path::new(path).file_name().map(|p| p.to_string_lossy().to_string()).unwrap_or_default()
+    Path::new(path)
+        .file_name()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
 }
 
 /// Every catalogued release, compared with the MusicBrainz edition it was
@@ -146,24 +159,52 @@ fn releases(conn: &Connection, client: &mut Client, report: &mut Report) -> Resu
            LEFT JOIN matches m ON m.release_id = r.id
           WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'owned')",
     )?;
-    type Row = (i64, String, String, Option<String>, Option<String>, Option<f64>, Option<String>);
+    type Row = (
+        i64,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<f64>,
+        Option<String>,
+    );
     let rows: Vec<Row> = stmt
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)))?
+        .query_map([], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?
         .collect::<rusqlite::Result<_>>()?;
 
     for (id, artist, title, status, mbid, score, json) in rows {
         let local = local_tracks(conn, id)?;
-        let Some(folder) = local.first().map(|t| t.folder.clone()) else { continue };
+        let Some(folder) = local.first().map(|t| t.folder.clone()) else {
+            continue;
+        };
         let name = format!("{artist} - {title}");
         let release: Option<Release> = match (&json, &mbid) {
             (Some(j), _) => serde_json::from_str(j).ok(),
             (None, Some(m)) => client.release(m).ok(),
             _ => None,
         };
-        let percent = score.map(|s| format!("{:.0}%", s * 100.0)).unwrap_or_default();
+        let percent = score
+            .map(|s| format!("{:.0}%", s * 100.0))
+            .unwrap_or_default();
         let candidate = release
             .as_ref()
-            .map(|r| format!(" Closest found: \"{} - {}\" ({percent}).", r.artist(), r.title))
+            .map(|r| {
+                format!(
+                    " Closest found: \"{} - {}\" ({percent}).",
+                    r.artist(),
+                    r.title
+                )
+            })
             .unwrap_or_default();
         match status.as_deref() {
             None | Some("none") => {
@@ -179,7 +220,11 @@ fn releases(conn: &Connection, client: &mut Client, report: &mut Report) -> Resu
                 continue;
             }
             Some("pending") => {
-                report.add(&folder, Kind::Unreviewed, format!("\"{name}\": run `binyl review`.{candidate}"));
+                report.add(
+                    &folder,
+                    Kind::Unreviewed,
+                    format!("\"{name}\": run `binyl review`.{candidate}"),
+                );
             }
             _ => {}
         }
@@ -220,7 +265,13 @@ fn compare(name: &str, local: &[LocalTrack], release: &Release, report: &mut Rep
         r.overall = i as i64 + 1;
     }
     let multi_disc = release.media.len() > 1;
-    let num = |disc: i64, n: i64| if multi_disc { format!("{disc}-{n:02}") } else { format!("{n:02}") };
+    let num = |disc: i64, n: i64| {
+        if multi_disc {
+            format!("{disc}-{n:02}")
+        } else {
+            format!("{n:02}")
+        }
+    };
     let close = |a: i64, b: Option<i64>| b.is_some_and(|b| (a - b).abs() <= 3_000);
 
     for track in local {
@@ -236,13 +287,15 @@ fn compare(name: &str, local: &[LocalTrack], release: &Release, report: &mut Rep
         // The slot the file sits in wins when its title fits too: deluxe
         // editions repeat titles ("I Am the Law" and its live take).
         let fits = |i: usize| text_similarity(title, remote[i].title) >= SAME_TITLE;
-        let by_title = at_number.filter(|&j| fits(j)).or_else(|| remote
-            .iter()
-            .enumerate()
-            .map(|(i, r)| (i, text_similarity(title, r.title)))
-            .filter(|(_, s)| *s >= SAME_TITLE)
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i));
+        let by_title = at_number.filter(|&j| fits(j)).or_else(|| {
+            remote
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, text_similarity(title, r.title)))
+                .filter(|(_, s)| *s >= SAME_TITLE)
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(i, _)| i)
+        });
 
         match (by_title, at_number) {
             (Some(i), at) => {
@@ -335,12 +388,20 @@ fn compare(name: &str, local: &[LocalTrack], release: &Release, report: &mut Rep
         let list = if missing.len() <= 6 {
             missing.join(", ")
         } else {
-            format!("{}, … and {} more", missing[..5].join(", "), missing.len() - 5)
+            format!(
+                "{}, … and {} more",
+                missing[..5].join(", "),
+                missing.len() - 5
+            )
         };
         report.add(
             folder,
             Kind::Missing,
-            format!("{name}: you have {} of {}. Missing: {list}.", local.len(), remote.len()),
+            format!(
+                "{name}: you have {} of {}. Missing: {list}.",
+                local.len(),
+                remote.len()
+            ),
         );
     }
 }
@@ -350,12 +411,18 @@ fn loose_tracks(conn: &Connection, report: &mut Report) -> Result<()> {
         "SELECT f.path, t.title FROM tracks t JOIN files f ON f.track_id = t.id
           WHERE t.status = 'owned' AND t.release_id IS NULL ORDER BY f.path",
     )?;
-    for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)))? {
+    for row in stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })? {
         let (path, title) = row?;
         report.add(
             &parent(&path),
             Kind::NoAlbum,
-            format!("\"{}\" ({}).", file_name(&path), title.unwrap_or_else(|| "no title".into())),
+            format!(
+                "\"{}\" ({}).",
+                file_name(&path),
+                title.unwrap_or_else(|| "no title".into())
+            ),
         );
     }
     Ok(())
@@ -375,15 +442,30 @@ fn folders(conn: &Connection, report: &mut Report) -> Result<()> {
     for row in stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (path, release) = row?;
         let folder = parent(&path);
-        *by_folder.entry(folder.clone()).or_default().entry(release.clone()).or_default() += 1;
-        *by_release.entry(release).or_default().entry(folder).or_default() += 1;
+        *by_folder
+            .entry(folder.clone())
+            .or_default()
+            .entry(release.clone())
+            .or_default() += 1;
+        *by_release
+            .entry(release)
+            .or_default()
+            .entry(folder)
+            .or_default() += 1;
     }
     let list = |m: &BTreeMap<String, usize>| {
-        m.iter().map(|(k, n)| format!("\"{k}\" ({n})")).collect::<Vec<_>>().join(", ")
+        m.iter()
+            .map(|(k, n)| format!("\"{k}\" ({n})"))
+            .collect::<Vec<_>>()
+            .join(", ")
     };
     for (folder, releases) in &by_folder {
         if releases.len() > 1 {
-            report.add(folder, Kind::Mixed, format!("Album tags disagree: {}.", list(releases)));
+            report.add(
+                folder,
+                Kind::Mixed,
+                format!("Album tags disagree: {}.", list(releases)),
+            );
         }
     }
     for (release, folders) in &by_release {
@@ -391,7 +473,11 @@ fn folders(conn: &Connection, report: &mut Report) -> Result<()> {
             let first = folders.keys().next().cloned().unwrap_or_default();
             let names: BTreeMap<String, usize> =
                 folders.iter().map(|(f, n)| (file_name(f), *n)).collect();
-            report.add(&first, Kind::Split, format!("\"{release}\" is in {}.", list(&names)));
+            report.add(
+                &first,
+                Kind::Split,
+                format!("\"{release}\" is in {}.", list(&names)),
+            );
         }
     }
     Ok(())
@@ -411,9 +497,14 @@ fn duplicates(conn: &Connection, report: &mut Report) -> Result<()> {
     )?;
     type Copies = Vec<(String, Option<i64>, i64)>;
     let mut groups: BTreeMap<(String, String), Copies> = BTreeMap::new();
-    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))? {
+    for row in stmt.query_map([], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+    })? {
         let (artist, title, path, kbps, ms): (String, String, String, Option<i64>, i64) = row?;
-        groups.entry((artist, title)).or_default().push((path, kbps, ms));
+        groups
+            .entry((artist, title))
+            .or_default()
+            .push((path, kbps, ms));
     }
     // Same title and artist is not enough: a live take or a remix runs a
     // different length. Copies within two seconds of each other are the
@@ -434,13 +525,20 @@ fn duplicates(conn: &Connection, report: &mut Report) -> Result<()> {
             .iter()
             .map(|(p, k, _)| {
                 let folder = file_name(&parent(p));
-                format!("\"{folder}/{}\" ({} kbps)", file_name(p), k.map(|k| k.to_string()).unwrap_or("?".into()))
+                format!(
+                    "\"{folder}/{}\" ({} kbps)",
+                    file_name(p),
+                    k.map(|k| k.to_string()).unwrap_or("?".into())
+                )
             })
             .collect();
         report.add(
             &parent(&copies[0].0),
             Kind::Duplicate,
-            format!("{}. Same length: likely the same recording, keep the better one.", where_.join(" and ")),
+            format!(
+                "{}. Same length: likely the same recording, keep the better one.",
+                where_.join(" and ")
+            ),
         );
     }
     Ok(())
@@ -455,10 +553,15 @@ fn files(conn: &Connection, report: &mut Report) -> Result<()> {
     )?;
     let mut low: BTreeMap<String, (usize, i64)> = BTreeMap::new();
     for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
-        let (path, title, artist, kbps): (String, Option<String>, Option<String>, Option<i64>) = row?;
+        let (path, title, artist, kbps): (String, Option<String>, Option<String>, Option<i64>) =
+            row?;
         for text in [&title, &artist].into_iter().flatten() {
             if looks_mojibake(text) {
-                report.add(&parent(&path), Kind::Encoding, format!("\"{}\": \"{text}\".", file_name(&path)));
+                report.add(
+                    &parent(&path),
+                    Kind::Encoding,
+                    format!("\"{}\": \"{text}\".", file_name(&path)),
+                );
                 break;
             }
         }
@@ -471,7 +574,11 @@ fn files(conn: &Connection, report: &mut Report) -> Result<()> {
         }
     }
     for (folder, (n, min)) in low {
-        report.add(&folder, Kind::LowQuality, format!("{n} file(s), lowest {min} kbps. Worth replacing."));
+        report.add(
+            &folder,
+            Kind::LowQuality,
+            format!("{n} file(s), lowest {min} kbps. Worth replacing."),
+        );
     }
     Ok(())
 }

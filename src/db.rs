@@ -135,9 +135,11 @@ pub fn artist_id(conn: &Connection, name: &str) -> Result<i64> {
         "INSERT INTO artists(name) VALUES (?1) ON CONFLICT(name) DO NOTHING",
         [name],
     )?;
-    Ok(conn.query_row("SELECT id FROM artists WHERE name = ?1", [name], |r| {
-        r.get(0)
-    })?)
+    Ok(
+        conn.query_row("SELECT id FROM artists WHERE name = ?1", [name], |r| {
+            r.get(0)
+        })?,
+    )
 }
 
 /// Find or create a release. Releases are keyed by (album artist, title);
@@ -224,15 +226,24 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(SCHEMA).unwrap();
         let a = artist_id(&conn, "Metallica").unwrap();
-        let first = ReleaseFields { year: Some(1986), ..Default::default() };
-        let later = ReleaseFields { year: Some(2017), genre: Some("Thrash".into()), ..Default::default() };
+        let first = ReleaseFields {
+            year: Some(1986),
+            ..Default::default()
+        };
+        let later = ReleaseFields {
+            year: Some(2017),
+            genre: Some("Thrash".into()),
+            ..Default::default()
+        };
         let r1 = release_id(&conn, Some(a), "Master of Puppets", &first).unwrap();
         let r2 = release_id(&conn, Some(a), "master of puppets", &later).unwrap();
         assert_eq!(r1, r2);
         let (year, genre): (i64, String) = conn
-            .query_row("SELECT year, genre FROM releases WHERE id = ?1", [r1], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT year, genre FROM releases WHERE id = ?1",
+                [r1],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!((year, genre.as_str()), (1986, "Thrash"));
     }

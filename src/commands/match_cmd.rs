@@ -44,7 +44,8 @@ pub fn run(
                 let conn = db::open(&db_path)?;
                 let mut client = Client::new(&conn)?;
                 loop {
-                    let Some(release) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else {
+                    let Some(release) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front()
+                    else {
                         return Ok(());
                     };
                     let found = local_tracks(&conn, release.id)
@@ -64,13 +65,22 @@ pub fn run(
             Ok(found) => found,
             Err(e) => {
                 failed += 1;
-                println!("[{}/{total}] {} - {}: {e:#}", i + 1, release.artist, release.title);
+                println!(
+                    "[{}/{total}] {} - {}: {e:#}",
+                    i + 1,
+                    release.artist,
+                    release.title
+                );
                 continue;
             }
         };
         let (status, mbid, score, pairs) = match &best {
-            Some((r, s)) if s.score >= AUTO_ACCEPT => ("auto", Some(r.id.clone()), s.score, &s.pairs),
-            Some((r, s)) if s.score >= PROPOSE => ("pending", Some(r.id.clone()), s.score, &s.pairs),
+            Some((r, s)) if s.score >= AUTO_ACCEPT => {
+                ("auto", Some(r.id.clone()), s.score, &s.pairs)
+            }
+            Some((r, s)) if s.score >= PROPOSE => {
+                ("pending", Some(r.id.clone()), s.score, &s.pairs)
+            }
             Some((r, s)) => ("none", Some(r.id.clone()), s.score, &s.pairs),
             None => ("none", None, 0.0, &vec![]),
         };
@@ -97,8 +107,17 @@ pub fn run(
         let found = best
             .as_ref()
             .map(|(r, _)| {
-                let year = r.release_group.as_ref().and_then(|g| g.first_release_date.clone()).unwrap_or_default();
-                format!("{} - {} ({})", r.artist(), r.title, year.get(..4).unwrap_or("?"))
+                let year = r
+                    .release_group
+                    .as_ref()
+                    .and_then(|g| g.first_release_date.clone())
+                    .unwrap_or_default();
+                format!(
+                    "{} - {} ({})",
+                    r.artist(),
+                    r.title,
+                    year.get(..4).unwrap_or("?")
+                )
             })
             .unwrap_or_else(|| "no candidate".into());
         println!(
@@ -111,9 +130,13 @@ pub fn run(
         );
     }
     for worker in workers {
-        worker.join().map_err(|_| anyhow::anyhow!("a matching worker panicked"))??;
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("a matching worker panicked"))??;
     }
-    println!("\n{auto} auto, {pending} to review, {none} unmatched, {failed} failed (run again to retry)");
+    println!(
+        "\n{auto} auto, {pending} to review, {none} unmatched, {failed} failed (run again to retry)"
+    );
     Ok(())
 }
 
@@ -135,7 +158,13 @@ fn releases_to_match(conn: &Connection, query: &str, redo: bool) -> Result<Vec<P
     );
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map([query], |r| Ok(Pending { id: r.get(0)?, artist: r.get(1)?, title: r.get(2)? }))?
+        .query_map([query], |r| {
+            Ok(Pending {
+                id: r.get(0)?,
+                artist: r.get(1)?,
+                title: r.get(2)?,
+            })
+        })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
 }
@@ -195,10 +224,16 @@ fn try_groups(
     artist: &str,
 ) -> Result<(Best, Vec<serde_json::Value>)> {
     let title = matcher::strip_extras(&release.title);
-    let title = if title.is_empty() { release.title.clone() } else { title };
+    let title = if title.is_empty() {
+        release.title.clone()
+    } else {
+        title
+    };
     let mut groups = client.search_release_groups(artist, &title, 10)?;
     let close = |groups: &[crate::musicbrainz::ReleaseGroup]| {
-        groups.iter().any(|g| matcher::text_similarity(&title, &g.title) >= 0.8)
+        groups
+            .iter()
+            .any(|g| matcher::text_similarity(&title, &g.title) >= 0.8)
     };
     if !close(&groups) {
         groups.extend(client.fuzzy_release_groups(artist, &title, 10)?);
@@ -210,19 +245,32 @@ fn try_groups(
     let rank = |g: &crate::musicbrainz::ReleaseGroup| {
         let single = g.primary_type.as_deref() == Some("Single");
         let type_fit = if single == wants_single { 0.1 } else { 0.0 };
-        let plain = if g.secondary_types.is_empty() && g.primary_type.is_some() { 0.1 } else { 0.0 };
+        let plain = if g.secondary_types.is_empty() && g.primary_type.is_some() {
+            0.1
+        } else {
+            0.0
+        };
         let artist = if release.artist.is_empty() {
             0.0
         } else {
-            0.2 * matcher::text_similarity(&release.artist, &crate::musicbrainz::credit_string(&g.artist_credit))
+            0.2 * matcher::text_similarity(
+                &release.artist,
+                &crate::musicbrainz::credit_string(&g.artist_credit),
+            )
         };
-        matcher::text_similarity(&title, &g.title) + type_fit + plain + artist
+        matcher::text_similarity(&title, &g.title)
+            + type_fit
+            + plain
+            + artist
             + g.score.unwrap_or(0) as f64 / 1000.0
     };
     groups.sort_by(|a, b| {
         rank(b).total_cmp(&rank(a)).then_with(|| {
             let date = |g: &crate::musicbrainz::ReleaseGroup| {
-                g.first_release_date.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "9999".into())
+                g.first_release_date
+                    .clone()
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| "9999".into())
             };
             date(a).cmp(&date(b))
         })
@@ -233,7 +281,10 @@ fn try_groups(
     for group in groups.iter().take(GROUPS) {
         for edition in client.group_releases(&group.id)? {
             let scored = matcher::score(&release.title, local, &edition);
-            if best.as_ref().is_none_or(|(b, s)| better(&edition, &scored, b, s, local.len())) {
+            if best
+                .as_ref()
+                .is_none_or(|(b, s)| better(&edition, &scored, b, s, local.len()))
+            {
                 best = Some((edition, scored));
             }
         }
@@ -249,7 +300,13 @@ fn try_groups(
 
 /// Higher score wins; among editions that explain the files equally well,
 /// prefer an official one with the same number of tracks, then the oldest.
-fn better(a: &Release, sa: &matcher::Scored, b: &Release, sb: &matcher::Scored, have: usize) -> bool {
+fn better(
+    a: &Release,
+    sa: &matcher::Scored,
+    b: &Release,
+    sb: &matcher::Scored,
+    have: usize,
+) -> bool {
     if (sa.score - sb.score).abs() > 1e-6 {
         return sa.score > sb.score;
     }
@@ -257,7 +314,10 @@ fn better(a: &Release, sa: &matcher::Scored, b: &Release, sb: &matcher::Scored, 
         (
             r.status.as_deref() != Some("Official"),
             (r.track_count() - have as i64).abs(),
-            r.date.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "9999".into()),
+            r.date
+                .clone()
+                .filter(|d| !d.is_empty())
+                .unwrap_or_else(|| "9999".into()),
         )
     };
     key(a) < key(b)

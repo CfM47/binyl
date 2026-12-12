@@ -24,7 +24,10 @@ fn column(conn: &Connection, sql: &str) -> Result<Vec<String>> {
 
 fn line(label: &str, value: i64, of: i64) {
     if of > 0 {
-        println!("  {label:<28}{value:>7}  ({:.1}%)", value as f64 * 100.0 / of as f64);
+        println!(
+            "  {label:<28}{value:>7}  ({:.1}%)",
+            value as f64 * 100.0 / of as f64
+        );
     } else {
         println!("  {label:<28}{value:>7}");
     }
@@ -73,13 +76,26 @@ pub fn run(conn: &Connection) -> Result<()> {
     println!("\nbitrate");
     let owned_files = "FROM files f JOIN tracks t ON t.id = f.track_id WHERE t.status = 'owned'";
     for (label, cond) in [
-        (format!("< {LOW_BITRATE_KBPS} kbps (low)"), format!("f.bitrate_kbps < {LOW_BITRATE_KBPS}")),
-        ("128-191 kbps".into(), "f.bitrate_kbps BETWEEN 128 AND 191".into()),
-        ("192-255 kbps".into(), "f.bitrate_kbps BETWEEN 192 AND 255".into()),
+        (
+            format!("< {LOW_BITRATE_KBPS} kbps (low)"),
+            format!("f.bitrate_kbps < {LOW_BITRATE_KBPS}"),
+        ),
+        (
+            "128-191 kbps".into(),
+            "f.bitrate_kbps BETWEEN 128 AND 191".into(),
+        ),
+        (
+            "192-255 kbps".into(),
+            "f.bitrate_kbps BETWEEN 192 AND 255".into(),
+        ),
         (">= 256 kbps".into(), "f.bitrate_kbps >= 256".into()),
         ("unknown".into(), "f.bitrate_kbps IS NULL".into()),
     ] {
-        line(&label, count(conn, &format!("SELECT COUNT(*) {owned_files} AND {cond}"))?, owned);
+        line(
+            &label,
+            count(conn, &format!("SELECT COUNT(*) {owned_files} AND {cond}"))?,
+            owned,
+        );
     }
 
     println!("\nmissing on owned tracks");
@@ -111,7 +127,10 @@ pub fn run(conn: &Connection) -> Result<()> {
 
     println!("\nproblems");
     let mut texts = column(conn, "SELECT title FROM tracks WHERE status = 'owned'")?;
-    texts.extend(column(conn, "SELECT artist_credit FROM tracks WHERE status = 'owned'")?);
+    texts.extend(column(
+        conn,
+        "SELECT artist_credit FROM tracks WHERE status = 'owned'",
+    )?);
     texts.extend(column(conn, "SELECT title FROM releases")?);
     line(
         "broken text encoding",
@@ -152,7 +171,12 @@ fn folder_has_image(folder: &Path) -> bool {
             e.path()
                 .extension()
                 .and_then(|x| x.to_str())
-                .is_some_and(|x| matches!(x.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"))
+                .is_some_and(|x| {
+                    matches!(
+                        x.to_ascii_lowercase().as_str(),
+                        "jpg" | "jpeg" | "png" | "webp"
+                    )
+                })
         })
     })
 }

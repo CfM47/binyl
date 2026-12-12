@@ -78,13 +78,19 @@ pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
     if reviewed == 0 {
         println!("nothing to review.");
     } else {
-        println!("queue empty. If `binyl match` is still running, more will arrive: run review again.");
+        println!(
+            "queue empty. If `binyl match` is still running, more will arrive: run review again."
+        );
     }
     Ok(())
 }
 
 fn queue(conn: &Connection, query: &str, include_auto: bool) -> Result<Vec<Item>> {
-    let statuses = if include_auto { "'pending','auto'" } else { "'pending'" };
+    let statuses = if include_auto {
+        "'pending','auto'"
+    } else {
+        "'pending'"
+    };
     let sql = format!(
         "SELECT m.release_id, COALESCE(a.name, ''), r.title, m.mbid, m.score, m.pairs_json,
                 m.release_json
@@ -135,7 +141,10 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
         release.formats(),
         release.track_count()
     );
-    println!("             https://musicbrainz.org/release/{}\n", release.id);
+    println!(
+        "             https://musicbrainz.org/release/{}\n",
+        release.id
+    );
 
     let mut stmt = conn.prepare(
         "SELECT id, track_no, title, COALESCE(duration_ms, 0) FROM tracks
@@ -146,12 +155,20 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
             Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let by_remote: HashMap<(i64, i64), &Pair> =
-        item.pairs.iter().map(|p| ((p.disc, p.position), p)).collect();
+    let by_remote: HashMap<(i64, i64), &Pair> = item
+        .pairs
+        .iter()
+        .map(|p| ((p.disc, p.position), p))
+        .collect();
 
     const WIDTH: usize = 39;
     let cell = |n: Option<i64>, title: &str, ms: i64| {
-        format!("{:>2} {} {:>5}", n.map(|n| n.to_string()).unwrap_or_default(), fit(title, 30), duration(ms))
+        format!(
+            "{:>2} {} {:>5}",
+            n.map(|n| n.to_string()).unwrap_or_default(),
+            fit(title, 30),
+            duration(ms)
+        )
     };
     println!("  {}     MUSICBRAINZ", fit("YOUR FILES", WIDTH));
     // With a handful of tracks from a big release, the unpaired rows are noise.
@@ -162,7 +179,11 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
             if compact && paired.is_none() {
                 continue;
             }
-            let right = cell(Some(track.position), &track.title, track.length.unwrap_or(0));
+            let right = cell(
+                Some(track.position),
+                &track.title,
+                track.length.unwrap_or(0),
+            );
             let mine = paired.and_then(|p| local.get(&p.track_id));
             let left = mine
                 .map(|(n, t, ms)| cell(*n, t.as_deref().unwrap_or("?"), *ms))
@@ -179,10 +200,14 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
     if compact {
         println!("  (showing only the {} paired tracks)", item.pairs.len());
     }
-    let paired: std::collections::HashSet<&str> = item.pairs.iter().map(|p| p.track_id.as_str()).collect();
+    let paired: std::collections::HashSet<&str> =
+        item.pairs.iter().map(|p| p.track_id.as_str()).collect();
     for (id, (n, t, ms)) in &local {
         if !paired.contains(id.as_str()) {
-            println!("  {}     (not on this release)", cell(*n, t.as_deref().unwrap_or("?"), *ms));
+            println!(
+                "  {}     (not on this release)",
+                cell(*n, t.as_deref().unwrap_or("?"), *ms)
+            );
         }
     }
     println!("\n  = same length   ~ length differs by more than 3 s\n");

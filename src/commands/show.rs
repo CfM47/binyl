@@ -31,7 +31,12 @@ pub fn run(conn: &Connection, query: &str) -> Result<()> {
     )?;
     let rows: Vec<ReleaseRow> = stmt
         .query_map([query], |r| {
-            Ok(ReleaseRow { id: r.get(0)?, artist: r.get(1)?, title: r.get(2)?, year: r.get(3)? })
+            Ok(ReleaseRow {
+                id: r.get(0)?,
+                artist: r.get(1)?,
+                title: r.get(2)?,
+                year: r.get(3)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
     let release = ui::pick("Release:", rows)?;

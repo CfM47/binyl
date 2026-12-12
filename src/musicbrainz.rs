@@ -118,7 +118,10 @@ pub struct Release {
 
 impl Release {
     pub fn track_count(&self) -> i64 {
-        self.media.iter().map(|m| m.track_count.max(m.tracks.len() as i64)).sum()
+        self.media
+            .iter()
+            .map(|m| m.track_count.max(m.tracks.len() as i64))
+            .sum()
     }
 
     pub fn artist(&self) -> String {
@@ -126,7 +129,11 @@ impl Release {
     }
 
     pub fn formats(&self) -> String {
-        let mut formats: Vec<&str> = self.media.iter().filter_map(|m| m.format.as_deref()).collect();
+        let mut formats: Vec<&str> = self
+            .media
+            .iter()
+            .filter_map(|m| m.format.as_deref())
+            .collect();
         formats.dedup();
         formats.join("+")
     }
@@ -134,7 +141,10 @@ impl Release {
 
 /// "Jay-Z & Linkin Park", rebuilt the way MusicBrainz displays it.
 pub fn credit_string(credit: &[ArtistCredit]) -> String {
-    credit.iter().map(|c| format!("{}{}", c.name, c.joinphrase)).collect()
+    credit
+        .iter()
+        .map(|c| format!("{}{}", c.name, c.joinphrase))
+        .collect()
 }
 
 fn first() -> i64 {
@@ -169,36 +179,70 @@ impl<'a> Client<'a> {
     }
 
     /// Albums, EPs and singles by title and artist. One request.
-    pub fn search_release_groups(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
-        self.group_query(artist, &format!("releasegroup:\"{}\"", lucene_escape(title)), limit)
+    pub fn search_release_groups(
+        &mut self,
+        artist: &str,
+        title: &str,
+        limit: usize,
+    ) -> Result<Vec<ReleaseGroup>> {
+        self.group_query(
+            artist,
+            &format!("releasegroup:\"{}\"", lucene_escape(title)),
+            limit,
+        )
     }
 
     /// The same search with every title word fuzzy, for typos in folder
     /// names ("Reing in Blood"). Costs one more request, so only on a miss.
-    pub fn fuzzy_release_groups(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
+    pub fn fuzzy_release_groups(
+        &mut self,
+        artist: &str,
+        title: &str,
+        limit: usize,
+    ) -> Result<Vec<ReleaseGroup>> {
         let words: Vec<String> = title
             .split_whitespace()
             .map(lucene_escape)
             .filter(|w| !w.is_empty())
-            .map(|w| if w.chars().count() > 3 { format!("{w}~") } else { w })
+            .map(|w| {
+                if w.chars().count() > 3 {
+                    format!("{w}~")
+                } else {
+                    w
+                }
+            })
             .collect();
         if words.is_empty() {
             return Ok(vec![]);
         }
-        self.group_query(artist, &format!("releasegroup:({})", words.join(" ")), limit)
+        self.group_query(
+            artist,
+            &format!("releasegroup:({})", words.join(" ")),
+            limit,
+        )
     }
 
-    fn group_query(&mut self, artist: &str, title_clause: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
+    fn group_query(
+        &mut self,
+        artist: &str,
+        title_clause: &str,
+        limit: usize,
+    ) -> Result<Vec<ReleaseGroup>> {
         let mut query = title_clause.to_string();
         if !artist.is_empty() {
             query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(artist)));
         }
         let url = reqwest::Url::parse_with_params(
             &format!("{BASE}/release-group/"),
-            &[("query", query.as_str()), ("fmt", "json"), ("limit", &limit.to_string())],
+            &[
+                ("query", query.as_str()),
+                ("fmt", "json"),
+                ("limit", &limit.to_string()),
+            ],
         )?;
         let body = self.get(url.as_str())?;
-        let parsed: GroupSearchResponse = serde_json::from_str(&body).context("bad release-group search response")?;
+        let parsed: GroupSearchResponse =
+            serde_json::from_str(&body).context("bad release-group search response")?;
         Ok(parsed.release_groups)
     }
 
@@ -210,18 +254,28 @@ impl<'a> Client<'a> {
             "{BASE}/release?release-group={group_id}&inc=recordings+artist-credits+labels+release-groups&limit=100&fmt=json"
         );
         let body = self.get(&url)?;
-        let parsed: SearchResponse = serde_json::from_str(&body).context("bad release browse response")?;
+        let parsed: SearchResponse =
+            serde_json::from_str(&body).context("bad release browse response")?;
         Ok(parsed.releases)
     }
 
-    pub fn search_releases(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<Release>> {
+    pub fn search_releases(
+        &mut self,
+        artist: &str,
+        title: &str,
+        limit: usize,
+    ) -> Result<Vec<Release>> {
         let mut query = format!("release:\"{}\"", lucene_escape(title));
         if !artist.is_empty() {
             query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(artist)));
         }
         let url = reqwest::Url::parse_with_params(
             &format!("{BASE}/release/"),
-            &[("query", query.as_str()), ("fmt", "json"), ("limit", &limit.to_string())],
+            &[
+                ("query", query.as_str()),
+                ("fmt", "json"),
+                ("limit", &limit.to_string()),
+            ],
         )?;
         let body = self.get(url.as_str())?;
         let parsed: SearchResponse = serde_json::from_str(&body).context("bad search response")?;
@@ -239,7 +293,9 @@ impl<'a> Client<'a> {
     fn get(&mut self, url: &str) -> Result<String> {
         let cached: Option<String> = self
             .conn
-            .query_row("SELECT body FROM mb_cache WHERE url = ?1", [url], |r| r.get(0))
+            .query_row("SELECT body FROM mb_cache WHERE url = ?1", [url], |r| {
+                r.get(0)
+            })
             .optional()?;
         if let Some(body) = cached {
             return Ok(body);

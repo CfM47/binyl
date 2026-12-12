@@ -16,6 +16,7 @@ struct Report {
     updated: usize,
     unchanged: usize,
     gone: usize,
+    moved: usize,
     errors: Vec<(PathBuf, String)>,
 }
 
@@ -88,6 +89,9 @@ pub fn run(conn: &mut Connection, root: &Path, force: bool) -> Result<()> {
     eprintln!("\rscanning {}/{}", files.len(), files.len());
 
     report.gone = mark_missing(&tx, &root, &seen, &now)?;
+    report.moved = relink_moves(&tx)?;
+    report.gone -= report.moved.min(report.gone);
+    report.added -= report.moved.min(report.added);
     // Re-reading can move tracks to a corrected release or artist name,
     // leaving the old spelling behind with nothing in it.
     tx.execute("DELETE FROM releases WHERE NOT EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = releases.id)", [])?;
@@ -99,8 +103,9 @@ pub fn run(conn: &mut Connection, root: &Path, force: bool) -> Result<()> {
     tx.commit()?;
 
     println!(
-        "{} added, {} updated, {} unchanged, {} gone, {} unreadable",
+        "{} added, {} moved or renamed, {} updated, {} unchanged, {} gone, {} unreadable",
         report.added,
+        report.moved,
         report.updated,
         report.unchanged,
         report.gone,
@@ -259,4 +264,145 @@ fn mark_missing(tx: &Connection, root: &Path, seen: &HashSet<String>, now: &str)
         )?;
     }
     Ok(missing.len())
+}
+
+/// Files can drift apart from their songs by a rename or a move: the old path
+/// vanishes and a new one turns up. A song that went missing and a song that
+/// arrived in the same scan or later, with the same length and the same
+/// artist (or the very same file size), are one song: keep the older entry's
+/// history on the new one and drop the false "gone".
+fn relink_moves(tx: &Connection) -> Result<usize> {
+    struct Song {
+        id: String,
+        artist: String,
+        title: String,
+        duration: i64,
+        size: i64,
+        added_at: String,
+        gone_at: String,
+    }
+    let load = |status: &str| -> Result<Vec<Song>> {
+        let mut stmt = tx.prepare(
+            "SELECT t.id, COALESCE(a.name, t.artist_credit, ''), COALESCE(t.title, ''),
+                    t.duration_ms, COALESCE(f.size, -1), t.added_at, COALESCE(t.gone_at, '')
+             FROM tracks t
+             LEFT JOIN files f ON f.track_id = t.id
+             LEFT JOIN releases r ON r.id = t.release_id
+             LEFT JOIN artists a ON a.id = r.artist_id
+             WHERE t.status = ?1 AND t.duration_ms IS NOT NULL
+               AND (t.status = 'owned' OR t.gone_reason = 'file missing on rescan')",
+        )?;
+        let rows = stmt
+            .query_map([status], |r| {
+                Ok(Song {
+                    id: r.get(0)?,
+                    artist: r.get(1)?,
+                    title: r.get(2)?,
+                    duration: r.get(3)?,
+                    size: r.get(4)?,
+                    added_at: r.get(5)?,
+                    gone_at: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(rows)
+    };
+    let gone = load("gone")?;
+    if gone.is_empty() {
+        return Ok(0);
+    }
+    let owned = load("owned")?;
+
+    let mut candidates = Vec::new();
+    for (gi, g) in gone.iter().enumerate() {
+        for (oi, o) in owned.iter().enumerate() {
+            let drift = (g.duration - o.duration).abs();
+            if o.added_at < g.gone_at || drift > MOVE_LENGTH_SLACK_MS {
+                continue;
+            }
+            let same_file = g.size > 0 && g.size == o.size;
+            let artist = crate::matcher::text_similarity(&g.artist, &o.artist);
+            if !same_file && artist < MOVE_SAME_TEXT {
+                continue;
+            }
+            let title = crate::matcher::text_similarity(&g.title, &o.title);
+            let score = f64::from(u8::from(same_file)) + artist + title - drift as f64 / 10_000.0;
+            candidates.push((score, gi, oi));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let (mut used_gone, mut used_owned) = (HashSet::new(), HashSet::new());
+    let mut moved = 0;
+    for (_, gi, oi) in candidates {
+        if used_gone.contains(&gi) || used_owned.contains(&oi) {
+            continue;
+        }
+        used_gone.insert(gi);
+        used_owned.insert(oi);
+        let (g, o) = (&gone[gi], &owned[oi]);
+        tx.execute(
+            "UPDATE tracks SET added_at = ?2 WHERE id = ?1",
+            params![o.id, g.added_at],
+        )?;
+        tx.execute("DELETE FROM tracks WHERE id = ?1", [&g.id])?;
+        moved += 1;
+    }
+    Ok(moved)
+}
+
+/// A retag can change a file's length by a few frames, not more.
+const MOVE_LENGTH_SLACK_MS: i64 = 1_000;
+const MOVE_SAME_TEXT: f64 = 0.85;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn song(conn: &Connection, id: &str, title: &str, ms: i64, status: &str, at: &str) {
+        conn.execute(
+            "INSERT INTO tracks(id, title, artist_credit, duration_ms, status, added_at, gone_at, gone_reason)
+             VALUES (?1, ?2, 'Incubus', ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                title,
+                ms,
+                status,
+                at,
+                (status == "gone").then_some(at),
+                (status == "gone").then_some("file missing on rescan")
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_renamed_song_keeps_its_history() {
+        let conn = db::open(Path::new(":memory:")).unwrap();
+        song(&conn, "old", "Bonus Track", 200_000, "gone", "2026-01-02");
+        conn.execute(
+            "UPDATE tracks SET added_at = '2025-01-01' WHERE id = 'old'",
+            [],
+        )
+        .unwrap();
+        song(&conn, "new", "Love Song", 200_400, "owned", "2026-01-02");
+        song(&conn, "deleted", "Glass", 120_000, "gone", "2026-01-02");
+        song(&conn, "kept", "Nebula", 120_000, "owned", "2024-01-01");
+
+        assert_eq!(relink_moves(&conn).unwrap(), 1);
+        let added: String = conn
+            .query_row("SELECT added_at FROM tracks WHERE id = 'new'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(added, "2025-01-01");
+        let gone: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tracks WHERE status = 'gone'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(gone, 1, "a song deleted for good stays gone");
+    }
 }

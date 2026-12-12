@@ -76,7 +76,10 @@ fn read_lofty(path: &Path) -> Result<FileTags> {
     let mut out = FileTags {
         format: extension(path),
         duration_ms: props.duration().as_millis() as i64,
-        bitrate_kbps: props.audio_bitrate().or(props.overall_bitrate()).map(i64::from),
+        bitrate_kbps: props
+            .audio_bitrate()
+            .or(props.overall_bitrate())
+            .map(i64::from),
         sample_rate: props.sample_rate().map(i64::from),
         channels: props.channels().map(i64::from),
         ..Default::default()
@@ -104,7 +107,8 @@ fn read_lofty(path: &Path) -> Result<FileTags> {
     out.has_embedded_cover = !tag.pictures().is_empty();
     for item in tag.items() {
         if let Some(text) = item.value().text() {
-            out.raw.insert(format!("{:?}", item.key()), text.to_string());
+            out.raw
+                .insert(format!("{:?}", item.key()), text.to_string());
         }
     }
     Ok(out)
@@ -112,11 +116,22 @@ fn read_lofty(path: &Path) -> Result<FileTags> {
 
 fn read_ffprobe(path: &Path) -> Result<FileTags> {
     let output = std::process::Command::new("ffprobe")
-        .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
         .arg(path)
         .output()
         .context("could not run ffprobe")?;
-    anyhow::ensure!(output.status.success(), "ffprobe exited with {}", output.status);
+    anyhow::ensure!(
+        output.status.success(),
+        "ffprobe exited with {}",
+        output.status
+    );
     let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
     let streams = json["streams"].as_array().cloned().unwrap_or_default();
     let audio = streams
@@ -137,7 +152,9 @@ fn read_ffprobe(path: &Path) -> Result<FileTags> {
     }
     let get = |key: &str| clean(raw.get(key).map(String::as_str));
     let number_pair = |key: &str| -> (Option<i64>, Option<i64>) {
-        let Some(v) = get(key) else { return (None, None) };
+        let Some(v) = get(key) else {
+            return (None, None);
+        };
         let mut parts = v.split('/');
         let n = parts.next().and_then(|p| p.trim().parse().ok());
         let total = parts.next().and_then(|p| p.trim().parse().ok());
@@ -199,15 +216,21 @@ pub fn split_disc_marker(album: &str) -> (String, Option<i64>) {
     let trimmed = album.trim_end_matches([')', ']', ' ']);
     let lower = trimmed.to_lowercase();
     for word in ["cd", "disc", "disk"] {
-        let Some(pos) = lower.rfind(word) else { continue };
+        let Some(pos) = lower.rfind(word) else {
+            continue;
+        };
         let digits = lower[pos + word.len()..].trim_start_matches([' ', '.', '#']);
-        let Ok(n) = digits.parse::<i64>() else { continue };
+        let Ok(n) = digits.parse::<i64>() else {
+            continue;
+        };
         // Must be its own word: "S & M Cd2" yes, "Abcd2" no.
         let before = &trimmed[..pos];
         if !(before.is_empty() || before.ends_with([' ', '(', '[', '-', '_'])) {
             continue;
         }
-        let title = before.trim_end_matches([' ', '(', '[', '-', '_', ',']).to_string();
+        let title = before
+            .trim_end_matches([' ', '(', '[', '-', '_', ','])
+            .to_string();
         if title.is_empty() {
             continue;
         }
@@ -217,10 +240,33 @@ pub fn split_disc_marker(album: &str) -> (String, Option<i64>) {
 }
 
 const CP1252: [(char, u8); 27] = [
-    ('€', 0x80), ('‚', 0x82), ('ƒ', 0x83), ('„', 0x84), ('…', 0x85), ('†', 0x86), ('‡', 0x87),
-    ('ˆ', 0x88), ('‰', 0x89), ('Š', 0x8A), ('‹', 0x8B), ('Œ', 0x8C), ('Ž', 0x8E), ('‘', 0x91),
-    ('’', 0x92), ('“', 0x93), ('”', 0x94), ('•', 0x95), ('–', 0x96), ('—', 0x97), ('˜', 0x98),
-    ('™', 0x99), ('š', 0x9A), ('›', 0x9B), ('œ', 0x9C), ('ž', 0x9E), ('Ÿ', 0x9F),
+    ('€', 0x80),
+    ('‚', 0x82),
+    ('ƒ', 0x83),
+    ('„', 0x84),
+    ('…', 0x85),
+    ('†', 0x86),
+    ('‡', 0x87),
+    ('ˆ', 0x88),
+    ('‰', 0x89),
+    ('Š', 0x8A),
+    ('‹', 0x8B),
+    ('Œ', 0x8C),
+    ('Ž', 0x8E),
+    ('‘', 0x91),
+    ('’', 0x92),
+    ('“', 0x93),
+    ('”', 0x94),
+    ('•', 0x95),
+    ('–', 0x96),
+    ('—', 0x97),
+    ('˜', 0x98),
+    ('™', 0x99),
+    ('š', 0x9A),
+    ('›', 0x9B),
+    ('œ', 0x9C),
+    ('ž', 0x9E),
+    ('Ÿ', 0x9F),
 ];
 
 /// Undo "MÃ¥neskin" → "Måneskin": turn each character back into the
@@ -251,7 +297,9 @@ pub fn looks_mojibake(text: &str) -> bool {
     const CP1252: &str = "€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ";
     let continuation = |c: char| ('\u{80}'..='\u{BF}').contains(&c) || CP1252.contains(c);
     let chars: Vec<char> = text.chars().collect();
-    chars.windows(2).any(|w| matches!(w[0], 'Ã' | 'Â') && continuation(w[1]))
+    chars
+        .windows(2)
+        .any(|w| matches!(w[0], 'Ã' | 'Â') && continuation(w[1]))
         || text.contains('\u{FFFD}')
 }
 
@@ -270,7 +318,10 @@ mod tests {
 
     #[test]
     fn repairs_mojibake() {
-        assert_eq!(repair_mojibake("Mojinos EscozÃ\u{AD}os").as_deref(), Some("Mojinos Escozíos"));
+        assert_eq!(
+            repair_mojibake("Mojinos EscozÃ\u{AD}os").as_deref(),
+            Some("Mojinos Escozíos")
+        );
         assert_eq!(repair_mojibake("HipÃ³crita").as_deref(), Some("Hipócrita"));
         assert_eq!(repair_mojibake("someoneÂ´s").as_deref(), Some("someone´s"));
         assert_eq!(repair_mojibake("Ã‰xito").as_deref(), Some("Éxito"));
@@ -281,7 +332,10 @@ mod tests {
     #[test]
     fn splits_disc_markers() {
         assert_eq!(split_disc_marker("S & M Cd2"), ("S & M".into(), Some(2)));
-        assert_eq!(split_disc_marker("Garage Inc. (CD 1)"), ("Garage Inc.".into(), Some(1)));
+        assert_eq!(
+            split_disc_marker("Garage Inc. (CD 1)"),
+            ("Garage Inc.".into(), Some(1))
+        );
         assert_eq!(split_disc_marker("Live - Disc 3"), ("Live".into(), Some(3)));
         assert_eq!(split_disc_marker("Abcd2"), ("Abcd2".into(), None));
         assert_eq!(split_disc_marker("Toxicity"), ("Toxicity".into(), None));

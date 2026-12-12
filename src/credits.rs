@@ -24,7 +24,11 @@ pub fn parse(artist: &str, title: Option<&str>) -> Credit {
     };
     if let Some(feat) = title.and_then(title_feat) {
         for name in split_featured(feat) {
-            if !credit.featured.iter().any(|f| f.eq_ignore_ascii_case(&name)) {
+            if !credit
+                .featured
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(&name))
+            {
                 credit.featured.push(name);
             }
         }
@@ -77,9 +81,16 @@ pub fn split_musicbrainz(credit: &[crate::musicbrainz::ArtistCredit]) -> (Vec<Na
             sort_name: crate::ascii::punctuation(&c.artist.sort_name),
             mbid: c.artist.id.clone(),
         };
-        if guests { featured.push(named) } else { main.push(named) }
+        if guests {
+            featured.push(named)
+        } else {
+            main.push(named)
+        }
         let join = format!(" {} ", c.joinphrase.trim().to_lowercase());
-        if ["feat.", "feat", "ft.", "ft", "featuring", "with"].iter().any(|m| join.contains(&format!(" {m} "))) {
+        if ["feat.", "feat", "ft.", "ft", "featuring", "with"]
+            .iter()
+            .any(|m| join.contains(&format!(" {m} ")))
+        {
             guests = true;
         }
     }
@@ -177,7 +188,10 @@ mod tests {
 
     #[test]
     fn guest_listed_in_artist_and_title() {
-        let c = parse("Måneskin, Vegas Jones", Some("Immortale (feat. Vegas Jones)"));
+        let c = parse(
+            "Måneskin, Vegas Jones",
+            Some("Immortale (feat. Vegas Jones)"),
+        );
         assert_eq!(c.main, names(&["Måneskin"]));
         assert_eq!(c.featured, names(&["Vegas Jones"]));
     }
@@ -194,9 +208,14 @@ mod tests {
         let c = |name: &str, join: &str| ArtistCredit {
             name: name.into(),
             joinphrase: join.into(),
-            artist: Artist { id: name.into(), name: name.into(), sort_name: name.into() },
+            artist: Artist {
+                id: name.into(),
+                name: name.into(),
+                sort_name: name.into(),
+            },
         };
-        let (main, feat) = split_musicbrainz(&[c("Metallica", " & "), c("San Francisco Symphony", "")]);
+        let (main, feat) =
+            split_musicbrainz(&[c("Metallica", " & "), c("San Francisco Symphony", "")]);
         assert_eq!(main.len(), 2);
         assert!(feat.is_empty());
         let (main, feat) = split_musicbrainz(&[c("Polyphia", " feat. "), c("Mateus Asato", "")]);

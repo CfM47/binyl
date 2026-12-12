@@ -36,7 +36,12 @@ fn artists(conn: &Connection, filter: &str) -> Result<Vec<ArtistRow>> {
     )?;
     let rows = stmt
         .query_map([filter], |r| {
-            Ok(ArtistRow { id: r.get(0)?, name: r.get(1)?, releases: r.get(2)?, tracks: r.get(3)? })
+            Ok(ArtistRow {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                releases: r.get(2)?,
+                tracks: r.get(3)?,
+            })
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(rows)
@@ -77,7 +82,12 @@ fn releases(conn: &Connection, artist: &ArtistRow) -> Result<()> {
           GROUP BY r.id ORDER BY r.year, r.title",
     )?;
     println!("{}\n", artist.name);
-    println!("{}  {}  {:>6}  GENRE", fit("YEAR", 4), fit("RELEASE", 48), "TRACKS");
+    println!(
+        "{}  {}  {:>6}  GENRE",
+        fit("YEAR", 4),
+        fit("RELEASE", 48),
+        "TRACKS"
+    );
     let rows = stmt.query_map([artist.id], |r| {
         Ok((
             r.get::<_, Option<i64>>(0)?,

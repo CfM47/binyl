@@ -48,7 +48,11 @@ pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
         .flat_map(|m| m.tracks.iter().map(move |t| (m.position, t)))
         .collect();
     if local.is_empty() || remote.is_empty() {
-        return Scored { score: 0.0, pairs: vec![], unmatched: local.len() };
+        return Scored {
+            score: 0.0,
+            pairs: vec![],
+            unmatched: local.len(),
+        };
     }
 
     // Every local × remote pairing, best first, then take greedily so each
@@ -70,7 +74,12 @@ pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
         used_local[li] = true;
         used_remote[ri] = true;
         let (disc, r) = remote[ri];
-        pairs.push(Pair { track_id: local[li].id.clone(), disc, position: r.position, score: s });
+        pairs.push(Pair {
+            track_id: local[li].id.clone(),
+            disc,
+            position: r.position,
+            score: s,
+        });
     }
 
     let tracks = pairs.iter().map(|p| p.score).sum::<f64>() / local.len() as f64;
@@ -82,7 +91,11 @@ pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
     let score = 0.70 * tracks + 0.15 * title + 0.15 * coverage;
     let unmatched = local.len() - pairs.len();
     pairs.sort_by_key(|p| (p.disc, p.position));
-    Scored { score, pairs, unmatched }
+    Scored {
+        score,
+        pairs,
+        unmatched,
+    }
 }
 
 fn pair_score(local: &LocalTrack, disc: i64, remote: &crate::musicbrainz::Track) -> f64 {
@@ -95,7 +108,11 @@ fn pair_score(local: &LocalTrack, disc: i64, remote: &crate::musicbrainz::Track)
     let duration = match length {
         Some(ms) if local.duration_ms > 0 => {
             let diff = (ms - local.duration_ms).abs() as f64 / 1000.0;
-            if diff <= 3.0 { 1.0 } else { (1.0 - (diff - 3.0) / 12.0).max(0.0) }
+            if diff <= 3.0 {
+                1.0
+            } else {
+                (1.0 - (diff - 3.0) / 12.0).max(0.0)
+            }
         }
         _ => 0.5,
     };
@@ -120,9 +137,14 @@ fn is_placeholder(title: &str) -> bool {
     match words.as_slice() {
         [] => true,
         // A bare track number, but not a year-like title such as "1983".
-        [w] => (w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
-            || matches!(*w, "untitled" | "unknown" | "track" | "pista"),
-        [w, n] => matches!(*w, "track" | "pista" | "piste" | "titel") && n.chars().all(|c| c.is_ascii_digit()),
+        [w] => {
+            (w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
+                || matches!(*w, "untitled" | "unknown" | "track" | "pista")
+        }
+        [w, n] => {
+            matches!(*w, "track" | "pista" | "piste" | "titel")
+                && n.chars().all(|c| c.is_ascii_digit())
+        }
         _ => false,
     }
 }
@@ -168,7 +190,10 @@ pub fn strip_extras(text: &str) -> String {
     let words: Vec<&str> = out.split_whitespace().collect();
     let disc_marker = |w: &str| {
         let w = w.to_lowercase();
-        (w.starts_with("cd") || w.starts_with("disc")) && w.trim_start_matches(|c: char| c.is_alphabetic()).chars().all(|c| c.is_ascii_digit())
+        (w.starts_with("cd") || w.starts_with("disc"))
+            && w.trim_start_matches(|c: char| c.is_alphabetic())
+                .chars()
+                .all(|c| c.is_ascii_digit())
     };
     let mut end = words.len();
     while end > 0 && (disc_marker(words[end - 1]) || words[end - 1] == "-") {
@@ -205,7 +230,11 @@ mod tests {
                         title: t.to_string(),
                         length: Some(*ms),
                         artist_credit: vec![],
-                        recording: Recording { id: format!("rec{i}"), title: t.to_string(), length: Some(*ms) },
+                        recording: Recording {
+                            id: format!("rec{i}"),
+                            title: t.to_string(),
+                            length: Some(*ms),
+                        },
                     })
                     .collect(),
             }],
@@ -213,7 +242,13 @@ mod tests {
     }
 
     fn local(id: &str, n: i64, title: &str, ms: i64) -> LocalTrack {
-        LocalTrack { id: id.into(), disc: None, number: Some(n), title: Some(title.into()), duration_ms: ms }
+        LocalTrack {
+            id: id.into(),
+            disc: None,
+            number: Some(n),
+            title: Some(title.into()),
+            duration_ms: ms,
+        }
     }
 
     #[test]
@@ -228,7 +263,10 @@ mod tests {
     #[test]
     fn exact_album_scores_high() {
         let r = remote(&[("Battery", 312_000), ("Master of Puppets", 515_000)]);
-        let l = [local("a", 1, "Battery", 312_400), local("b", 2, "Master Of Puppets", 515_900)];
+        let l = [
+            local("a", 1, "Battery", 312_400),
+            local("b", 2, "Master Of Puppets", 515_900),
+        ];
         let s = score("Master of Puppets(Darkside_RG)", &l, &r);
         assert!(s.score >= AUTO_ACCEPT, "{}", s.score);
         assert_eq!(s.unmatched, 0);
@@ -242,13 +280,18 @@ mod tests {
         let mut variant = plain.clone();
         variant.title = "Phantom Anthem (instrumental)".into();
         let l = [local("a", 1, "Battery", 312_000)];
-        assert!(score("Phantom Anthem", &l, &plain).score > score("Phantom Anthem", &l, &variant).score);
+        assert!(
+            score("Phantom Anthem", &l, &plain).score > score("Phantom Anthem", &l, &variant).score
+        );
     }
 
     #[test]
     fn placeholder_titles_pair_by_position_and_length() {
         let r = remote(&[("Sick in the Head", 251_000), ("[untitled]", 81_000)]);
-        let l = [local("a", 1, "Sick in the head", 252_000), local("b", 2, "12", 82_000)];
+        let l = [
+            local("a", 1, "Sick in the head", 252_000),
+            local("b", 2, "12", 82_000),
+        ];
         let s = score("Bringer of Blood", &l, &r);
         assert_eq!(s.unmatched, 0);
         assert!(is_placeholder("?") && is_placeholder("Track 12") && !is_placeholder("1983"));
@@ -257,13 +300,18 @@ mod tests {
     #[test]
     fn wrong_album_scores_low() {
         let r = remote(&[("Battery", 312_000), ("Master of Puppets", 515_000)]);
-        let l = [local("a", 1, "Aerials", 371_000), local("b", 2, "Chop Suey!", 210_000)];
+        let l = [
+            local("a", 1, "Aerials", 371_000),
+            local("b", 2, "Chop Suey!", 210_000),
+        ];
         assert!(score("Toxicity", &l, &r).score < PROPOSE);
     }
 
     #[test]
     fn partial_album_is_proposed_not_auto() {
-        let titles: Vec<(String, i64)> = (0..12).map(|i| (format!("Song number {i}"), 200_000 + i * 10_000)).collect();
+        let titles: Vec<(String, i64)> = (0..12)
+            .map(|i| (format!("Song number {i}"), 200_000 + i * 10_000))
+            .collect();
         let refs: Vec<(&str, i64)> = titles.iter().map(|(t, l)| (t.as_str(), *l)).collect();
         let r = remote(&refs);
         let l = [local("a", 1, "Song number 0", 200_000)];

@@ -98,9 +98,12 @@ fn main() -> Result<()> {
         Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
         Command::Show { query } => commands::show::run(&conn, &query),
         Command::Stats => commands::stats::run(&conn),
-        Command::Match { query, redo, limit, jobs } => {
-            commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs)
-        }
+        Command::Match {
+            query,
+            redo,
+            limit,
+            jobs,
+        } => commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs),
         Command::Issues { output } => commands::issues::run(&conn, output.as_deref()),
         Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),

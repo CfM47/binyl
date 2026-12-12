@@ -1,0 +1,229 @@
+//! Scoring how well a MusicBrainz release explains a folder of local tracks.
+//!
+//! Matching whole releases rather than single tracks is what makes this
+//! reliable: one title can be anything, but twelve titles with twelve
+//! durations in the right order are almost never wrong.
+
+use serde::{Deserialize, Serialize};
+
+use crate::musicbrainz::Release;
+
+/// At or above this, a match is taken without asking.
+pub const AUTO_ACCEPT: f64 = 0.90;
+/// Below this, the best candidate is kept for reference but not proposed.
+pub const PROPOSE: f64 = 0.50;
+/// A local track only counts as found if its pairing scores this well.
+const PAIR_MIN: f64 = 0.50;
+
+#[derive(Debug, Clone)]
+pub struct LocalTrack {
+    pub id: String,
+    pub disc: Option<i64>,
+    pub number: Option<i64>,
+    pub title: Option<String>,
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Pair {
+    pub track_id: String,
+    pub disc: i64,
+    pub position: i64,
+    pub score: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Scored {
+    pub score: f64,
+    pub pairs: Vec<Pair>,
+    /// Local tracks no remote track explained.
+    pub unmatched: usize,
+}
+
+pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
+    let remote: Vec<(i64, &crate::musicbrainz::Track)> = release
+        .media
+        .iter()
+        .flat_map(|m| m.tracks.iter().map(move |t| (m.position, t)))
+        .collect();
+    if local.is_empty() || remote.is_empty() {
+        return Scored { score: 0.0, pairs: vec![], unmatched: local.len() };
+    }
+
+    // Every local × remote pairing, best first, then take greedily so each
+    // side is used at most once.
+    let mut candidates: Vec<(f64, usize, usize)> = Vec::with_capacity(local.len() * remote.len());
+    for (li, l) in local.iter().enumerate() {
+        for (ri, (disc, r)) in remote.iter().enumerate() {
+            candidates.push((pair_score(l, *disc, r), li, ri));
+        }
+    }
+    candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut used_local = vec![false; local.len()];
+    let mut used_remote = vec![false; remote.len()];
+    let mut pairs = Vec::new();
+    for (s, li, ri) in candidates {
+        if s < PAIR_MIN || used_local[li] || used_remote[ri] {
+            continue;
+        }
+        used_local[li] = true;
+        used_remote[ri] = true;
+        let (disc, r) = remote[ri];
+        pairs.push(Pair { track_id: local[li].id.clone(), disc, position: r.position, score: s });
+    }
+
+    let tracks = pairs.iter().map(|p| p.score).sum::<f64>() / local.len() as f64;
+    let coverage = (local.len() as f64 / remote.len() as f64).min(1.0);
+    let title = text_similarity(album, &release.title);
+    let score = 0.70 * tracks + 0.15 * title + 0.15 * coverage;
+    let unmatched = local.len() - pairs.len();
+    pairs.sort_by_key(|p| (p.disc, p.position));
+    Scored { score, pairs, unmatched }
+}
+
+fn pair_score(local: &LocalTrack, disc: i64, remote: &crate::musicbrainz::Track) -> f64 {
+    let title = local
+        .title
+        .as_deref()
+        .map(|t| text_similarity(t, &remote.title))
+        .unwrap_or(0.0);
+    let length = remote.length.or(remote.recording.length);
+    let duration = match length {
+        Some(ms) if local.duration_ms > 0 => {
+            let diff = (ms - local.duration_ms).abs() as f64 / 1000.0;
+            if diff <= 3.0 { 1.0 } else { (1.0 - (diff - 3.0) / 12.0).max(0.0) }
+        }
+        _ => 0.5,
+    };
+    let position = match (local.disc.unwrap_or(1), local.number) {
+        (d, Some(n)) if d == disc && n == remote.position => 1.0,
+        _ => 0.0,
+    };
+    0.55 * title + 0.35 * duration + 0.10 * position
+}
+
+/// Similarity of two titles in 0..=1, forgiving the usual noise: case,
+/// punctuation, a leading track number, a "(Remastered)" or "Cd1" suffix.
+pub fn text_similarity(a: &str, b: &str) -> f64 {
+    let (a_full, b_full) = (normalize(a), normalize(b));
+    let (a_core, b_core) = (normalize(&strip_extras(a)), normalize(&strip_extras(b)));
+    [
+        strsim::normalized_levenshtein(&a_full, &b_full),
+        strsim::normalized_levenshtein(&a_core, &b_core),
+    ]
+    .into_iter()
+    .fold(0.0, f64::max)
+}
+
+fn normalize(text: &str) -> String {
+    let lowered: String = text
+        .to_lowercase()
+        .replace('&', " and ")
+        .chars()
+        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
+        .collect();
+    let words: Vec<&str> = lowered.split_whitespace().collect();
+    // "01 battery" → "battery"; keep a title that is only a number.
+    let skip = usize::from(words.len() > 1 && words[0].chars().all(|c| c.is_ascii_digit()));
+    words[skip..].join(" ")
+}
+
+/// Drop bracketed asides and disc markers: what is left is the core title.
+pub fn strip_extras(text: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in text.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let words: Vec<&str> = out.split_whitespace().collect();
+    let disc_marker = |w: &str| {
+        let w = w.to_lowercase();
+        (w.starts_with("cd") || w.starts_with("disc")) && w.trim_start_matches(|c: char| c.is_alphabetic()).chars().all(|c| c.is_ascii_digit())
+    };
+    let mut end = words.len();
+    while end > 0 && (disc_marker(words[end - 1]) || words[end - 1] == "-") {
+        end -= 1;
+    }
+    words[..end].join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::musicbrainz::{Medium, Recording, Track};
+
+    fn remote(titles: &[(&str, i64)]) -> Release {
+        Release {
+            id: "r".into(),
+            title: "Master of Puppets".into(),
+            date: None,
+            country: None,
+            status: None,
+            artist_credit: vec![],
+            release_group: None,
+            label_info: vec![],
+            score: None,
+            media: vec![Medium {
+                position: 1,
+                format: None,
+                track_count: titles.len() as i64,
+                tracks: titles
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (t, ms))| Track {
+                        position: i as i64 + 1,
+                        title: t.to_string(),
+                        length: Some(*ms),
+                        artist_credit: vec![],
+                        recording: Recording { id: format!("rec{i}"), title: t.to_string(), length: Some(*ms) },
+                    })
+                    .collect(),
+            }],
+        }
+    }
+
+    fn local(id: &str, n: i64, title: &str, ms: i64) -> LocalTrack {
+        LocalTrack { id: id.into(), disc: None, number: Some(n), title: Some(title.into()), duration_ms: ms }
+    }
+
+    #[test]
+    fn normalizes_titles() {
+        assert_eq!(normalize("01 - Battery"), "battery");
+        assert_eq!(normalize("1983"), "1983");
+        assert_eq!(strip_extras("S & M Cd2"), "S & M");
+        assert_eq!(strip_extras("Kill 'Em All (Remastered)"), "Kill 'Em All");
+        assert!(text_similarity("Orion (Instrumental)", "Orion") > 0.99);
+    }
+
+    #[test]
+    fn exact_album_scores_high() {
+        let r = remote(&[("Battery", 312_000), ("Master of Puppets", 515_000)]);
+        let l = [local("a", 1, "Battery", 312_400), local("b", 2, "Master Of Puppets", 515_900)];
+        let s = score("Master of Puppets(Darkside_RG)", &l, &r);
+        assert!(s.score >= AUTO_ACCEPT, "{}", s.score);
+        assert_eq!(s.unmatched, 0);
+        assert_eq!(s.pairs[1].track_id, "b");
+    }
+
+    #[test]
+    fn wrong_album_scores_low() {
+        let r = remote(&[("Battery", 312_000), ("Master of Puppets", 515_000)]);
+        let l = [local("a", 1, "Aerials", 371_000), local("b", 2, "Chop Suey!", 210_000)];
+        assert!(score("Toxicity", &l, &r).score < PROPOSE);
+    }
+
+    #[test]
+    fn partial_album_is_proposed_not_auto() {
+        let titles: Vec<(String, i64)> = (0..12).map(|i| (format!("Song number {i}"), 200_000 + i * 10_000)).collect();
+        let refs: Vec<(&str, i64)> = titles.iter().map(|(t, l)| (t.as_str(), *l)).collect();
+        let r = remote(&refs);
+        let l = [local("a", 1, "Song number 0", 200_000)];
+        let s = score("Master of Puppets", &l, &r);
+        assert!(s.score >= PROPOSE && s.score < AUTO_ACCEPT, "{}", s.score);
+    }
+}

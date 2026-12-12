@@ -256,9 +256,13 @@ fn write_one(path: &Path, wanted: &Wanted, dry_run: bool) -> Result<Diff> {
     // Some rippers stack a second ID3v2 tag behind the first. Readers
     // disagree on which one counts, and a save rewrites only one, so the two
     // are folded into the first (the full one) on a copy before anything else.
-    let Some(stack) = stacked_id3v2(path)? else {
-        return write_tags(path, wanted, dry_run);
-    };
+    let stack = stacked_id3v2(path)?;
+    if stack.is_none() {
+        let diff = write_tags(path, wanted, true)?;
+        if dry_run || diff.is_empty() {
+            return Ok(diff);
+        }
+    }
     let name = path
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
@@ -266,21 +270,24 @@ fn write_one(path: &Path, wanted: &Wanted, dry_run: bool) -> Result<Diff> {
     let work = if dry_run {
         std::env::temp_dir().join(format!("binyl-{}-{name}", uuid::Uuid::new_v4()))
     } else {
-        // Same folder, so the final rename is atomic; same extension, so the
-        // format is still recognised.
+        // Saves go to a copy in the same folder, so the file is replaced in
+        // one rename once the copy is complete, never left half-written. Same
+        // extension, so the format is still recognised.
         path.with_file_name(format!(".binyl-tmp-{name}"))
     };
     let result = (|| {
-        unstack(path, &work, stack)?;
+        copy_without(path, &work, stack)?;
         let mut diff = write_tags(&work, wanted, dry_run)?;
-        diff.insert(
-            0,
-            (
-                "stacked tags",
-                format!("{} ID3v2 tags", stack.count),
-                "folded into one".into(),
-            ),
-        );
+        if let Some(stack) = stack {
+            diff.insert(
+                0,
+                (
+                    "stacked tags",
+                    format!("{} ID3v2 tags", stack.count),
+                    "folded into one".into(),
+                ),
+            );
+        }
         if !dry_run {
             std::fs::rename(&work, path).context("could not replace the file")?;
         }
@@ -328,13 +335,15 @@ fn stacked_id3v2(path: &Path) -> Result<Option<Stack>> {
     }))
 }
 
-/// Copy `from` to `to` without the tags stacked behind the first one.
-fn unstack(from: &Path, to: &Path, stack: Stack) -> Result<()> {
+/// Copy `from` to `to`, without the tags stacked behind the first one.
+fn copy_without(from: &Path, to: &Path, stack: Option<Stack>) -> Result<()> {
     use std::io::{Read, Seek, SeekFrom, Write};
     let mut src = std::fs::File::open(from)?;
     let mut dst = std::fs::File::create(to)?;
-    std::io::copy(&mut (&mut src).take(stack.first_end), &mut dst)?;
-    src.seek(SeekFrom::Start(stack.last_end))?;
+    if let Some(stack) = stack {
+        std::io::copy(&mut (&mut src).take(stack.first_end), &mut dst)?;
+        src.seek(SeekFrom::Start(stack.last_end))?;
+    }
     std::io::copy(&mut src, &mut dst)?;
     dst.flush()?;
     dst.sync_all()?;
@@ -603,7 +612,7 @@ mod tests {
 
         let stack = stacked_id3v2(&from).unwrap().expect("two tags");
         assert_eq!(stack.count, 2);
-        unstack(&from, &to, stack).unwrap();
+        copy_without(&from, &to, Some(stack)).unwrap();
         let mut expected = tag(b"first");
         expected.extend_from_slice(b"audio");
         assert_eq!(std::fs::read(&to).unwrap(), expected);

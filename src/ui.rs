@@ -2,6 +2,16 @@ use anyhow::{Result, bail};
 use inquire::Select;
 use std::fmt::Display;
 
+/// Wipe the visible screen, leaving scrollback intact. A no-op when stdout
+/// is not a terminal, where escape codes would only be noise.
+pub fn clear_screen() {
+    use std::io::{IsTerminal, Write};
+    if std::io::stdout().is_terminal() {
+        print!("\x1b[2J\x1b[1;1H");
+        let _ = std::io::stdout().flush();
+    }
+}
+
 /// Pad or cut to exactly `width` characters, marking a cut with an ellipsis.
 pub fn fit(text: &str, width: usize) -> String {
     let count = text.chars().count();

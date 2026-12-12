@@ -1,0 +1,135 @@
+//! Walk the matches that were not good enough to take unasked, one at a
+//! time, and record a decision for each. Still writes nothing to files.
+
+use anyhow::Result;
+use inquire::Select;
+use rusqlite::{Connection, params};
+use std::collections::HashMap;
+
+use crate::matcher::Pair;
+use crate::musicbrainz::Client;
+use crate::ui::{duration, fit};
+
+struct Item {
+    release_id: i64,
+    artist: String,
+    title: String,
+    mbid: String,
+    score: f64,
+    pairs: Vec<Pair>,
+}
+
+pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
+    let statuses = if include_auto { "'pending','auto'" } else { "'pending'" };
+    let sql = format!(
+        "SELECT m.release_id, COALESCE(a.name, ''), r.title, m.mbid, m.score, m.pairs_json
+           FROM matches m JOIN releases r ON r.id = m.release_id
+           LEFT JOIN artists a ON a.id = r.artist_id
+          WHERE m.status IN ({statuses}) AND m.mbid IS NOT NULL
+            AND (COALESCE(a.name, '') || ' ' || r.title) LIKE '%' || ?1 || '%'
+          ORDER BY m.score DESC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let items: Vec<Item> = stmt
+        .query_map([query], |r| {
+            let pairs: String = r.get(5)?;
+            Ok(Item {
+                release_id: r.get(0)?,
+                artist: r.get(1)?,
+                title: r.get(2)?,
+                mbid: r.get(3)?,
+                score: r.get(4)?,
+                pairs: serde_json::from_str(&pairs).unwrap_or_default(),
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if items.is_empty() {
+        println!("nothing to review.");
+        return Ok(());
+    }
+
+    let mut client = Client::new(conn)?;
+    let total = items.len();
+    for (i, item) in items.iter().enumerate() {
+        crate::ui::clear_screen();
+        println!("[{}/{total}] score {:.2}\n", i + 1, item.score);
+        show(conn, &mut client, item)?;
+        let choice = Select::new("", vec!["Accept", "Reject", "Skip", "Quit"]).prompt()?;
+        let status = match choice {
+            "Accept" => "accepted",
+            "Reject" => "rejected",
+            "Skip" => continue,
+            _ => break,
+        };
+        conn.execute(
+            "UPDATE matches SET status = ?2 WHERE release_id = ?1",
+            params![item.release_id, status],
+        )?;
+    }
+    Ok(())
+}
+
+/// Local tracks on the left, the MusicBrainz track each was paired with on
+/// the right; unpaired tracks on either side are shown too.
+fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
+    let release = client.release(&item.mbid)?;
+    let year = release
+        .release_group
+        .as_ref()
+        .and_then(|g| g.first_release_date.as_deref())
+        .and_then(|d| d.get(..4))
+        .unwrap_or("?");
+    println!("local        {} - {}", item.artist, item.title);
+    println!(
+        "musicbrainz  {} - {} ({year}, {} {}, {} tracks)",
+        release.artist(),
+        release.title,
+        release.country.as_deref().unwrap_or("?"),
+        release.formats(),
+        release.track_count()
+    );
+    println!("             https://musicbrainz.org/release/{}\n", release.id);
+
+    let mut stmt = conn.prepare(
+        "SELECT id, track_no, title, COALESCE(duration_ms, 0) FROM tracks
+          WHERE release_id = ?1 AND status = 'owned' ORDER BY disc_no, track_no, title",
+    )?;
+    let local: HashMap<String, (Option<i64>, Option<String>, i64)> = stmt
+        .query_map([item.release_id], |r| {
+            Ok((r.get::<_, String>(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let by_remote: HashMap<(i64, i64), &Pair> =
+        item.pairs.iter().map(|p| ((p.disc, p.position), p)).collect();
+
+    let cell = |n: Option<i64>, title: &str, ms: i64| {
+        format!("{:>2} {} {:>5}", n.map(|n| n.to_string()).unwrap_or_default(), fit(title, 30), duration(ms))
+    };
+    // With a handful of tracks from a big release, the unpaired rows are noise.
+    let compact = (local.len() as i64) * 2 < release.track_count();
+    for medium in &release.media {
+        for track in &medium.tracks {
+            let paired = by_remote.get(&(medium.position, track.position));
+            if compact && paired.is_none() {
+                continue;
+            }
+            let right = cell(Some(track.position), &track.title, track.length.unwrap_or(0));
+            let left = paired
+                .and_then(|p| local.get(&p.track_id))
+                .map(|(n, t, ms)| cell(*n, t.as_deref().unwrap_or("?"), *ms))
+                .unwrap_or_else(|| " ".repeat(41));
+            println!("  {left}  │  {right}");
+        }
+    }
+    if compact {
+        println!("  (showing only the {} paired tracks)", item.pairs.len());
+    }
+    let paired: std::collections::HashSet<&str> = item.pairs.iter().map(|p| p.track_id.as_str()).collect();
+    for (id, (n, t, ms)) in &local {
+        if !paired.contains(id.as_str()) {
+            println!("  {}  │  (no match)", cell(*n, t.as_deref().unwrap_or("?"), *ms));
+        }
+    }
+    println!();
+    Ok(())
+}

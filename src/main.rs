@@ -52,6 +52,14 @@ enum Command {
         #[arg(long)]
         limit: Option<usize>,
     },
+    /// Accept or reject the MusicBrainz matches that need a human
+    Review {
+        #[arg(default_value = "")]
+        query: String,
+        /// Also go through matches that were taken automatically
+        #[arg(long)]
+        all: bool,
+    },
 }
 
 fn main() -> Result<()> {
@@ -70,5 +78,6 @@ fn main() -> Result<()> {
         Command::Match { query, redo, limit } => {
             commands::match_cmd::run(&conn, &query, redo, limit)
         }
+        Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }
 }

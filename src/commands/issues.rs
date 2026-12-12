@@ -274,6 +274,7 @@ fn compare(name: &str, local: &[LocalTrack], release: &Release, report: &mut Rep
     };
     let close = |a: i64, b: Option<i64>| b.is_some_and(|b| (a - b).abs() <= 3_000);
 
+    let mut strangers: Vec<&LocalTrack> = Vec::new();
     for track in local {
         let title = track.title.as_deref().unwrap_or("");
         // Where the file says it sits. Without a disc tag, a number counted
@@ -364,7 +365,42 @@ fn compare(name: &str, local: &[LocalTrack], release: &Release, report: &mut Rep
                     ),
                 );
             }
-            _ => report.add(
+            _ => strangers.push(track),
+        }
+    }
+
+    // A wrong title plus a wrong or missing number: the file looks foreign
+    // and its song looks missing. If the lengths pick each other out alone,
+    // it is the same recording under a bad title.
+    let fits = |t: &LocalTrack, r: &Remote| {
+        !r.found && t.disc.is_none_or(|d| d == r.disc || d <= 1) && t.ms > 0 && close(t.ms, r.ms)
+    };
+    for track in &strangers {
+        let title = track.title.as_deref().unwrap_or("");
+        let mut options = (0..remote.len()).filter(|&i| fits(track, &remote[i]));
+        let unique = match (options.next(), options.next()) {
+            (Some(i), None) if strangers.iter().filter(|t| fits(t, &remote[i])).count() == 1 => {
+                Some(i)
+            }
+            _ => None,
+        };
+        match unique {
+            Some(i) => {
+                remote[i].found = true;
+                let r = &remote[i];
+                report.add(
+                    &track.folder,
+                    Kind::Retitle,
+                    format!(
+                        "{name}: \"{}\" is titled \"{}\"; by length it is #{} \"{}\".",
+                        track.file,
+                        if title.is_empty() { "(none)" } else { title },
+                        num(r.disc, r.position),
+                        r.title
+                    ),
+                );
+            }
+            None => report.add(
                 &track.folder,
                 Kind::Extra,
                 format!(

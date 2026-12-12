@@ -82,6 +82,14 @@ pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
         });
     }
 
+    pair_by_length(
+        local,
+        &remote,
+        &mut used_local,
+        &mut used_remote,
+        &mut pairs,
+    );
+
     let tracks = pairs.iter().map(|p| p.score).sum::<f64>() / local.len() as f64;
     let coverage = (local.len() as f64 / remote.len() as f64).min(1.0);
     // Asides count for half: "Phantom Anthem" should prefer the plain
@@ -97,6 +105,51 @@ pub fn score(album: &str, local: &[LocalTrack], release: &Release) -> Scored {
         unmatched,
     }
 }
+
+/// A file with the wrong title and a wrong or missing number scores too low
+/// to pair, so it shows up twice: as a stranger and as a missing song. When
+/// one leftover file and one leftover song are each other's only match by
+/// length, they are the same recording under a bad title.
+fn pair_by_length(
+    local: &[LocalTrack],
+    remote: &[(i64, &crate::musicbrainz::Track)],
+    used_local: &mut [bool],
+    used_remote: &mut [bool],
+    pairs: &mut Vec<Pair>,
+) {
+    let fits = |li: usize, ri: usize| {
+        let l = &local[li];
+        let (disc, r) = remote[ri];
+        let same_disc = l.disc.is_none_or(|d| d == disc || d <= 1);
+        let length = r.length.or(r.recording.length);
+        same_disc
+            && l.duration_ms > 0
+            && length.is_some_and(|ms| (ms - l.duration_ms).abs() <= SAME_LENGTH_MS)
+    };
+    let free_local: Vec<usize> = (0..local.len()).filter(|&i| !used_local[i]).collect();
+    let free_remote: Vec<usize> = (0..remote.len()).filter(|&i| !used_remote[i]).collect();
+    for &li in &free_local {
+        let mut options = free_remote.iter().copied().filter(|&ri| fits(li, ri));
+        let (Some(ri), None) = (options.next(), options.next()) else {
+            continue;
+        };
+        if free_local.iter().filter(|&&other| fits(other, ri)).count() != 1 {
+            continue;
+        }
+        used_local[li] = true;
+        used_remote[ri] = true;
+        let (disc, r) = remote[ri];
+        pairs.push(Pair {
+            track_id: local[li].id.clone(),
+            disc,
+            position: r.position,
+            score: PAIR_MIN,
+        });
+    }
+}
+
+/// Lengths this close are the same recording, give or take encoder padding.
+const SAME_LENGTH_MS: i64 = 3_000;
 
 fn pair_score(local: &LocalTrack, disc: i64, remote: &crate::musicbrainz::Track) -> f64 {
     let title = local
@@ -317,5 +370,26 @@ mod tests {
         let l = [local("a", 1, "Song number 0", 200_000)];
         let s = score("Master of Puppets", &l, &r);
         assert!(s.score >= PROPOSE && s.score < AUTO_ACCEPT, "{}", s.score);
+    }
+
+    #[test]
+    fn mistitled_file_pairs_by_its_unique_length() {
+        let r = remote(&[
+            ("Right Turn", 200_000),
+            ("Love Song", 245_000),
+            ("Got Me Wrong", 251_000),
+        ]);
+        let l = [
+            local("a", 1, "Right Turn", 200_000),
+            local("b", 9, "Bonus Track", 245_500),
+        ];
+        let s = score("SAP", &l, &r);
+        assert_eq!(s.unmatched, 0);
+        assert_eq!(s.pairs[1].position, 2);
+
+        // Two songs of the same length: no guessing.
+        let r = remote(&[("One", 200_000), ("Two", 201_000)]);
+        let l = [local("a", 9, "Bonus Track", 200_500)];
+        assert_eq!(score("SAP", &l, &r).unmatched, 1);
     }
 }

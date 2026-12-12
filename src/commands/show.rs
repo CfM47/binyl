@@ -76,12 +76,17 @@ pub fn run(conn: &Connection, query: &str) -> Result<()> {
         ))
     })?;
     let mut count = 0;
+    let discs: i64 = conn.query_row(
+        "SELECT COUNT(DISTINCT COALESCE(disc_no, 1)) FROM tracks WHERE release_id = ?1",
+        [release.id],
+        |r| r.get(0),
+    )?;
     for t in tracks {
         let (disc, no, title, ms, status, format, kbps, featured) = t?;
         count += 1;
         let number = match (disc, no) {
-            (Some(d), Some(n)) => format!("{d}-{n:02}"),
-            (None, Some(n)) => format!("{n:02}"),
+            (Some(d), Some(n)) if discs > 1 => format!("{d}-{n:02}"),
+            (_, Some(n)) => format!("{n:02}"),
             _ => "--".into(),
         };
         let mut name = title.unwrap_or_else(|| "(untitled)".into());

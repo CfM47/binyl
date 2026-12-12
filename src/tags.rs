@@ -45,9 +45,23 @@ pub struct FileTags {
 /// Read with lofty; when it refuses a malformed tag (an empty TIPL frame
 /// is common), fall back to ffprobe, which is far more forgiving.
 pub fn read(path: &Path) -> Result<FileTags> {
-    read_lofty(path).or_else(|lofty_err| {
+    let mut tags = read_lofty(path).or_else(|lofty_err| {
         read_ffprobe(path).map_err(|e| lofty_err.context(format!("ffprobe also failed: {e:#}")))
-    })
+    })?;
+    for field in [
+        &mut tags.title,
+        &mut tags.artist,
+        &mut tags.album_artist,
+        &mut tags.album,
+        &mut tags.genre,
+    ] {
+        if let Some(text) = field.as_mut()
+            && let Some(fixed) = repair_mojibake(text)
+        {
+            *text = fixed;
+        }
+    }
+    Ok(tags)
 }
 
 fn read_lofty(path: &Path) -> Result<FileTags> {
@@ -202,6 +216,34 @@ pub fn split_disc_marker(album: &str) -> (String, Option<i64>) {
     (album.to_string(), None)
 }
 
+const CP1252: [(char, u8); 27] = [
+    ('€', 0x80), ('‚', 0x82), ('ƒ', 0x83), ('„', 0x84), ('…', 0x85), ('†', 0x86), ('‡', 0x87),
+    ('ˆ', 0x88), ('‰', 0x89), ('Š', 0x8A), ('‹', 0x8B), ('Œ', 0x8C), ('Ž', 0x8E), ('‘', 0x91),
+    ('’', 0x92), ('“', 0x93), ('”', 0x94), ('•', 0x95), ('–', 0x96), ('—', 0x97), ('˜', 0x98),
+    ('™', 0x99), ('š', 0x9A), ('›', 0x9B), ('œ', 0x9C), ('ž', 0x9E), ('Ÿ', 0x9F),
+];
+
+/// Undo "MÃ¥neskin" → "Måneskin": turn each character back into the
+/// Latin-1 / Windows-1252 byte it was wrongly read from, then decode those
+/// bytes as the UTF-8 they always were. `None` when the text is fine or the
+/// damage cannot be undone (a "�" means the bytes are gone).
+pub fn repair_mojibake(text: &str) -> Option<String> {
+    if !looks_mojibake(text) || text.contains('\u{FFFD}') {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(text.len());
+    for c in text.chars() {
+        if (c as u32) <= 0xFF {
+            bytes.push(c as u32 as u8);
+        } else if let Some((_, b)) = CP1252.iter().find(|(k, _)| *k == c) {
+            bytes.push(*b);
+        } else {
+            return None;
+        }
+    }
+    String::from_utf8(bytes).ok().filter(|fixed| fixed != text)
+}
+
 /// Text that was UTF-8 decoded as Latin-1 somewhere along the way: "Ãlbum",
 /// "MÃ¥neskin". A capital A-tilde or A-circumflex followed by what a UTF-8
 /// continuation byte becomes in Latin-1 or Windows-1252 is the tell.
@@ -224,6 +266,16 @@ mod tests {
         assert!(!looks_mojibake("Måneskin"));
         assert!(looks_mojibake("Ã‰"), "Windows-1252 flavour");
         assert!(!looks_mojibake("São Paulo"));
+    }
+
+    #[test]
+    fn repairs_mojibake() {
+        assert_eq!(repair_mojibake("Mojinos EscozÃ\u{AD}os").as_deref(), Some("Mojinos Escozíos"));
+        assert_eq!(repair_mojibake("HipÃ³crita").as_deref(), Some("Hipócrita"));
+        assert_eq!(repair_mojibake("someoneÂ´s").as_deref(), Some("someone´s"));
+        assert_eq!(repair_mojibake("Ã‰xito").as_deref(), Some("Éxito"));
+        assert_eq!(repair_mojibake("Måneskin"), None);
+        assert_eq!(repair_mojibake("Hombres M\u{FFFD}s"), None);
     }
 
     #[test]

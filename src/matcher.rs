@@ -103,7 +103,28 @@ fn pair_score(local: &LocalTrack, disc: i64, remote: &crate::musicbrainz::Track)
         (d, Some(n)) if d == disc && n == remote.position => 1.0,
         _ => 0.0,
     };
+    // A file titled "?" or "12" says nothing; let where it sits and how long
+    // it runs decide instead.
+    if local.title.as_deref().is_none_or(is_placeholder) {
+        return 0.5 * duration + 0.5 * position;
+    }
     0.55 * title + 0.35 * duration + 0.10 * position
+}
+
+/// Titles that are not titles: "?", "12", "Track 12", "Pista 3", "Untitled".
+/// The "[untitled]" MusicBrainz uses for hidden tracks is not one: it is
+/// only ever checked on the local side.
+fn is_placeholder(title: &str) -> bool {
+    let words = normalize(title);
+    let words: Vec<&str> = words.split_whitespace().collect();
+    match words.as_slice() {
+        [] => true,
+        // A bare track number, but not a year-like title such as "1983".
+        [w] => (w.len() <= 3 && w.chars().all(|c| c.is_ascii_digit()))
+            || matches!(*w, "untitled" | "unknown" | "track" | "pista"),
+        [w, n] => matches!(*w, "track" | "pista" | "piste" | "titel") && n.chars().all(|c| c.is_ascii_digit()),
+        _ => false,
+    }
 }
 
 /// Similarity of two titles in 0..=1, forgiving the usual noise: case,
@@ -222,6 +243,15 @@ mod tests {
         variant.title = "Phantom Anthem (instrumental)".into();
         let l = [local("a", 1, "Battery", 312_000)];
         assert!(score("Phantom Anthem", &l, &plain).score > score("Phantom Anthem", &l, &variant).score);
+    }
+
+    #[test]
+    fn placeholder_titles_pair_by_position_and_length() {
+        let r = remote(&[("Sick in the Head", 251_000), ("[untitled]", 81_000)]);
+        let l = [local("a", 1, "Sick in the head", 252_000), local("b", 2, "12", 82_000)];
+        let s = score("Bringer of Blood", &l, &r);
+        assert_eq!(s.unmatched, 0);
+        assert!(is_placeholder("?") && is_placeholder("Track 12") && !is_placeholder("1983"));
     }
 
     #[test]

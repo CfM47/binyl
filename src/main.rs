@@ -82,6 +82,11 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Forget the matches of some releases, even accepted and applied ones
+    Unmatch {
+        /// Releases whose artist or title contains this
+        query: String,
+    },
     /// Accept or reject the MusicBrainz matches that need a human
     Review {
         #[arg(default_value = "")]
@@ -115,6 +120,7 @@ fn main() -> Result<()> {
         Command::Issues { output } => commands::issues::run(&conn, output.as_deref()),
         Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
         Command::Write { query, dry_run } => commands::write::run(&conn, &query, dry_run),
+        Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }
 }

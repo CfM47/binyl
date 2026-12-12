@@ -131,8 +131,21 @@ fn store(
         .as_deref()
         .map(|name| db::artist_id(tx, name))
         .transpose()?;
-    let release_id = tags
-        .album
+    let (album, marker_disc) = match tags.album.as_deref() {
+        Some(a) => {
+            let (title, disc) = tags::split_disc_marker(a);
+            (Some(title), disc)
+        }
+        None => (None, None),
+    };
+    // A disc number in the tag beats one guessed from the album name, unless
+    // the tag just says 1 on every folder.
+    let disc_no = match (tags.disc_no, marker_disc) {
+        (Some(d), Some(m)) if d <= 1 => Some(m),
+        (Some(d), _) => Some(d),
+        (None, m) => m,
+    };
+    let release_id = album
         .as_deref()
         .map(|album| {
             db::release_id(
@@ -166,7 +179,7 @@ fn store(
             release_id,
             tags.title,
             tags.artist,
-            tags.disc_no,
+            disc_no,
             tags.track_no,
             tags.duration_ms,
             tags.genre,

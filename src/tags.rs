@@ -179,6 +179,29 @@ fn clean(value: Option<&str>) -> Option<String> {
         .map(str::to_string)
 }
 
+/// "S & M Cd2" → ("S & M", Some(2)). Albums split across folders by disc
+/// carry the disc in the album name; peel it off so the discs rejoin.
+pub fn split_disc_marker(album: &str) -> (String, Option<i64>) {
+    let trimmed = album.trim_end_matches([')', ']', ' ']);
+    let lower = trimmed.to_lowercase();
+    for word in ["cd", "disc", "disk"] {
+        let Some(pos) = lower.rfind(word) else { continue };
+        let digits = lower[pos + word.len()..].trim_start_matches([' ', '.', '#']);
+        let Ok(n) = digits.parse::<i64>() else { continue };
+        // Must be its own word: "S & M Cd2" yes, "Abcd2" no.
+        let before = &trimmed[..pos];
+        if !(before.is_empty() || before.ends_with([' ', '(', '[', '-', '_'])) {
+            continue;
+        }
+        let title = before.trim_end_matches([' ', '(', '[', '-', '_', ',']).to_string();
+        if title.is_empty() {
+            continue;
+        }
+        return (title, Some(n));
+    }
+    (album.to_string(), None)
+}
+
 /// Text that was UTF-8 decoded as Latin-1 somewhere along the way: "Ãlbum",
 /// "MÃ¥neskin". A capital A-tilde or A-circumflex followed by what a UTF-8
 /// continuation byte becomes in Latin-1 or Windows-1252 is the tell.
@@ -201,6 +224,16 @@ mod tests {
         assert!(!looks_mojibake("Måneskin"));
         assert!(looks_mojibake("Ã‰"), "Windows-1252 flavour");
         assert!(!looks_mojibake("São Paulo"));
+    }
+
+    #[test]
+    fn splits_disc_markers() {
+        assert_eq!(split_disc_marker("S & M Cd2"), ("S & M".into(), Some(2)));
+        assert_eq!(split_disc_marker("Garage Inc. (CD 1)"), ("Garage Inc.".into(), Some(1)));
+        assert_eq!(split_disc_marker("Live - Disc 3"), ("Live".into(), Some(3)));
+        assert_eq!(split_disc_marker("Abcd2"), ("Abcd2".into(), None));
+        assert_eq!(split_disc_marker("Toxicity"), ("Toxicity".into(), None));
+        assert_eq!(split_disc_marker("CD2"), ("CD2".into(), None));
     }
 
     #[test]

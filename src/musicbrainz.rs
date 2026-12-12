@@ -3,6 +3,8 @@
 //! MusicBrainz allows one request per second from an anonymous client. Every
 //! response is cached in the catalog, so re-scoring after a tweak to the
 //! matcher costs no requests at all.
+// Some fields are read only once matches are applied to the catalog.
+#![allow(dead_code)]
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -65,6 +67,8 @@ pub struct Track {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Medium {
+    /// Absent from search results, which only carry track counts.
+    #[serde(default = "first")]
     pub position: i64,
     pub format: Option<String>,
     #[serde(default)]
@@ -124,6 +128,10 @@ impl Release {
 /// "Jay-Z & Linkin Park", rebuilt the way MusicBrainz displays it.
 pub fn credit_string(credit: &[ArtistCredit]) -> String {
     credit.iter().map(|c| format!("{}{}", c.name, c.joinphrase)).collect()
+}
+
+fn first() -> i64 {
+    1
 }
 
 #[derive(Deserialize)]

@@ -67,6 +67,19 @@ CREATE TABLE IF NOT EXISTS files (
     tags_json          TEXT,
     scanned_at         TEXT NOT NULL
 );
+
+-- The best MusicBrainz release found for a local release, and what became
+-- of it. 'auto' was good enough to take unasked; 'pending' waits for review.
+CREATE TABLE IF NOT EXISTS matches (
+    release_id  INTEGER PRIMARY KEY REFERENCES releases(id) ON DELETE CASCADE,
+    mbid        TEXT,
+    score       REAL NOT NULL,
+    status      TEXT NOT NULL
+                CHECK(status IN ('auto','pending','accepted','rejected','none')),
+    pairs_json  TEXT NOT NULL DEFAULT '[]',
+    candidates  TEXT NOT NULL DEFAULT '[]',
+    matched_at  TEXT NOT NULL
+);
 "#;
 
 /// Where the catalog lives: `$BINYL_DB` if set, else the platform data dir.

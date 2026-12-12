@@ -37,6 +37,7 @@ pub struct Scored {
     pub score: f64,
     pub pairs: Vec<Pair>,
     /// Local tracks no remote track explained.
+    #[allow(dead_code)]
     pub unmatched: usize,
 }
 

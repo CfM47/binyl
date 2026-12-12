@@ -40,6 +40,18 @@ enum Command {
     },
     /// Library totals and where metadata needs work
     Stats,
+    /// Find each release on MusicBrainz; good matches are taken, the rest queued
+    Match {
+        /// Only releases whose artist or title contains this
+        #[arg(default_value = "")]
+        query: String,
+        /// Match again releases already matched (never ones you decided on)
+        #[arg(long)]
+        redo: bool,
+        /// Stop after this many releases
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -55,5 +67,8 @@ fn main() -> Result<()> {
         Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
         Command::Show { query } => commands::show::run(&conn, &query),
         Command::Stats => commands::stats::run(&conn),
+        Command::Match { query, redo, limit } => {
+            commands::match_cmd::run(&conn, &query, redo, limit)
+        }
     }
 }

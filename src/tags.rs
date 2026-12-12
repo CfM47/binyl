@@ -1,7 +1,9 @@
 //! Reading what an audio file says about itself. Never writes.
 
 use anyhow::{Context, Result};
+use lofty::config::{ParseOptions, ParsingMode};
 use lofty::prelude::*;
+use lofty::probe::Probe;
 use lofty::tag::ItemKey;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -40,9 +42,22 @@ pub struct FileTags {
     pub raw: BTreeMap<String, String>,
 }
 
+/// Read with lofty; when it refuses a malformed tag (an empty TIPL frame
+/// is common), fall back to ffprobe, which is far more forgiving.
 pub fn read(path: &Path) -> Result<FileTags> {
-    let file = lofty::read_from_path(path)
-        .with_context(|| format!("could not read tags from {}", path.display()))?;
+    read_lofty(path).or_else(|lofty_err| {
+        read_ffprobe(path).map_err(|e| lofty_err.context(format!("ffprobe also failed: {e:#}")))
+    })
+}
+
+fn read_lofty(path: &Path) -> Result<FileTags> {
+    // Real libraries are full of slightly broken frames (an empty TIPL, a
+    // truncated comment). Keep whatever parses rather than losing the file.
+    let options = ParseOptions::new().parsing_mode(ParsingMode::BestAttempt);
+    let file = Probe::open(path)?
+        .options(options)
+        .read()
+        .context("could not parse")?;
     let props = file.properties();
     let mut out = FileTags {
         format: format!("{:?}", file.file_type()).to_lowercase(),
@@ -79,6 +94,75 @@ pub fn read(path: &Path) -> Result<FileTags> {
         }
     }
     Ok(out)
+}
+
+fn read_ffprobe(path: &Path) -> Result<FileTags> {
+    let output = std::process::Command::new("ffprobe")
+        .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
+        .arg(path)
+        .output()
+        .context("could not run ffprobe")?;
+    anyhow::ensure!(output.status.success(), "ffprobe exited with {}", output.status);
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let streams = json["streams"].as_array().cloned().unwrap_or_default();
+    let audio = streams
+        .iter()
+        .find(|s| s["codec_type"] == "audio")
+        .context("no audio stream")?;
+    let format = &json["format"];
+
+    let mut raw = BTreeMap::new();
+    for source in [&format["tags"], &audio["tags"]] {
+        if let Some(map) = source.as_object() {
+            for (k, v) in map {
+                if let Some(v) = v.as_str() {
+                    raw.insert(k.to_lowercase(), v.to_string());
+                }
+            }
+        }
+    }
+    let get = |key: &str| clean(raw.get(key).map(String::as_str));
+    let number_pair = |key: &str| -> (Option<i64>, Option<i64>) {
+        let Some(v) = get(key) else { return (None, None) };
+        let mut parts = v.split('/');
+        let n = parts.next().and_then(|p| p.trim().parse().ok());
+        let total = parts.next().and_then(|p| p.trim().parse().ok());
+        (n, total)
+    };
+    let parse_num = |v: &serde_json::Value| v.as_str().and_then(|s| s.parse::<f64>().ok());
+    let (track_no, track_total) = number_pair("track");
+    let (disc_no, disc_total) = number_pair("disc");
+
+    Ok(FileTags {
+        format: format["format_name"].as_str().unwrap_or("unknown").to_string(),
+        title: get("title"),
+        artist: get("artist"),
+        album_artist: get("album_artist").or_else(|| get("albumartist")),
+        album: get("album"),
+        genre: get("genre"),
+        year: get("date")
+            .or_else(|| get("year"))
+            .and_then(|d| d.get(..4).and_then(|y| y.parse().ok())),
+        track_no,
+        track_total: track_total.or_else(|| get("tracktotal").and_then(|t| t.parse().ok())),
+        disc_no,
+        disc_total: disc_total.or_else(|| get("disctotal").and_then(|t| t.parse().ok())),
+        recording_mbid: get("musicbrainz_trackid").or_else(|| get("musicbrainz track id")),
+        release_mbid: get("musicbrainz_albumid").or_else(|| get("musicbrainz album id")),
+        duration_ms: parse_num(&format["duration"])
+            .or_else(|| parse_num(&audio["duration"]))
+            .map(|s| (s * 1000.0) as i64)
+            .unwrap_or(0),
+        bitrate_kbps: parse_num(&audio["bit_rate"])
+            .or_else(|| parse_num(&format["bit_rate"]))
+            .map(|b| (b / 1000.0).round() as i64),
+        sample_rate: parse_num(&audio["sample_rate"]).map(|r| r as i64),
+        channels: audio["channels"].as_i64(),
+        has_embedded_cover: streams
+            .iter()
+            .any(|s| s["disposition"]["attached_pic"] == 1),
+        raw,
+    })
 }
 
 /// Trim, and treat blank as absent: plenty of files carry a title of "   ".

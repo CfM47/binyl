@@ -1,0 +1,240 @@
+//! Catalog a folder of music in place. Reads files, never writes to them.
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
+
+use crate::credits;
+use crate::db::{self, ReleaseFields};
+use crate::tags::{self, FileTags};
+
+#[derive(Default)]
+struct Report {
+    added: usize,
+    updated: usize,
+    unchanged: usize,
+    gone: usize,
+    errors: Vec<(PathBuf, String)>,
+}
+
+pub fn run(conn: &mut Connection, root: &Path) -> Result<()> {
+    let root = root.canonicalize()?;
+    let files: Vec<PathBuf> = walkdir::WalkDir::new(&root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_type().is_file() && tags::is_audio(e.path()))
+        .map(|e| e.into_path())
+        .collect();
+
+    let now = chrono::Utc::now().to_rfc3339();
+    let mut report = Report::default();
+    let mut seen = HashSet::new();
+    let tx = conn.transaction()?;
+
+    for (i, path) in files.iter().enumerate() {
+        if i % 250 == 0 {
+            eprint!("\rscanning {}/{}", i, files.len());
+        }
+        let path_str = path.to_string_lossy().to_string();
+        seen.insert(path_str.clone());
+        let meta = std::fs::metadata(path)?;
+        let size = meta.len() as i64;
+        let mtime = meta
+            .modified()?
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+
+        let known: Option<(String, i64, i64, String)> = tx
+            .query_row(
+                "SELECT f.track_id, f.size, f.mtime, t.status FROM files f
+                 JOIN tracks t ON t.id = f.track_id WHERE f.path = ?1",
+                [&path_str],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?;
+        if let Some((_, s, m, status)) = &known
+            && *s == size
+            && *m == mtime
+            && status == "owned"
+        {
+            report.unchanged += 1;
+            continue;
+        }
+
+        let tags = match tags::read(path) {
+            Ok(t) => t,
+            Err(e) => {
+                report.errors.push((path.clone(), format!("{e:#}")));
+                continue;
+            }
+        };
+        let track_id = match &known {
+            Some((id, ..)) => {
+                report.updated += 1;
+                id.clone()
+            }
+            None => {
+                report.added += 1;
+                uuid::Uuid::new_v4().to_string()
+            }
+        };
+        store(&tx, &track_id, path, &path_str, size, mtime, &tags, &now)?;
+    }
+    eprintln!("\rscanning {}/{}", files.len(), files.len());
+
+    report.gone = mark_missing(&tx, &root, &seen, &now)?;
+    tx.commit()?;
+
+    println!(
+        "{} added, {} updated, {} unchanged, {} gone, {} unreadable",
+        report.added,
+        report.updated,
+        report.unchanged,
+        report.gone,
+        report.errors.len()
+    );
+    for (path, err) in report.errors.iter().take(10) {
+        println!("  unreadable: {} ({err})", path.display());
+    }
+    if report.errors.len() > 10 {
+        println!("  … and {} more", report.errors.len() - 10);
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store(
+    tx: &Connection,
+    track_id: &str,
+    path: &Path,
+    path_str: &str,
+    size: i64,
+    mtime: i64,
+    tags: &FileTags,
+    now: &str,
+) -> Result<()> {
+    let credit = tags
+        .artist
+        .as_deref()
+        .map(|a| credits::parse(a, tags.title.as_deref()))
+        .unwrap_or_default();
+
+    let release_artist = tags
+        .album_artist
+        .clone()
+        .or_else(|| credit.main.first().cloned());
+    let release_artist_id = release_artist
+        .as_deref()
+        .map(|name| db::artist_id(tx, name))
+        .transpose()?;
+    let release_id = tags
+        .album
+        .as_deref()
+        .map(|album| {
+            db::release_id(
+                tx,
+                release_artist_id,
+                album,
+                &ReleaseFields {
+                    year: tags.year,
+                    genre: tags.genre.clone(),
+                    track_total: tags.track_total,
+                    disc_total: tags.disc_total,
+                    mbid: tags.release_mbid.clone(),
+                    folder: path.parent().map(|p| p.to_string_lossy().to_string()),
+                },
+            )
+        })
+        .transpose()?;
+
+    tx.execute(
+        "INSERT INTO tracks(id, release_id, title, artist_credit, disc_no, track_no,
+                            duration_ms, genre, year, mbid, status, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'owned', ?11)
+         ON CONFLICT(id) DO UPDATE SET
+            release_id = excluded.release_id, title = excluded.title,
+            artist_credit = excluded.artist_credit, disc_no = excluded.disc_no,
+            track_no = excluded.track_no, duration_ms = excluded.duration_ms,
+            genre = excluded.genre, year = excluded.year, mbid = excluded.mbid,
+            status = 'owned', gone_at = NULL, gone_reason = NULL",
+        params![
+            track_id,
+            release_id,
+            tags.title,
+            tags.artist,
+            tags.disc_no,
+            tags.track_no,
+            tags.duration_ms,
+            tags.genre,
+            tags.year,
+            tags.recording_mbid,
+            now
+        ],
+    )?;
+
+    tx.execute("DELETE FROM track_artists WHERE track_id = ?1", [track_id])?;
+    let roles = credit
+        .main
+        .iter()
+        .map(|n| (n, "main"))
+        .chain(credit.featured.iter().map(|n| (n, "featured")));
+    for (position, (name, role)) in roles.enumerate() {
+        let artist_id = db::artist_id(tx, name)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO track_artists(track_id, artist_id, role, position)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![track_id, artist_id, role, position as i64],
+        )?;
+    }
+
+    tx.execute(
+        "INSERT INTO files(track_id, path, format, size, mtime, bitrate_kbps, sample_rate,
+                           channels, has_embedded_cover, tags_json, scanned_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(path) DO UPDATE SET
+            format = excluded.format, size = excluded.size, mtime = excluded.mtime,
+            bitrate_kbps = excluded.bitrate_kbps, sample_rate = excluded.sample_rate,
+            channels = excluded.channels, has_embedded_cover = excluded.has_embedded_cover,
+            tags_json = excluded.tags_json, scanned_at = excluded.scanned_at",
+        params![
+            track_id,
+            path_str,
+            tags.format,
+            size,
+            mtime,
+            tags.bitrate_kbps,
+            tags.sample_rate,
+            tags.channels,
+            tags.has_embedded_cover,
+            serde_json::to_string(&tags.raw)?,
+            now
+        ],
+    )?;
+    Ok(())
+}
+
+/// Tracks whose file lived under `root` but was not found this time.
+fn mark_missing(tx: &Connection, root: &Path, seen: &HashSet<String>, now: &str) -> Result<usize> {
+    let mut stmt = tx.prepare(
+        "SELECT f.track_id, f.path FROM files f
+         JOIN tracks t ON t.id = f.track_id WHERE t.status = 'owned'",
+    )?;
+    let missing: Vec<String> = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .filter_map(|r| r.ok())
+        .filter(|(_, p)| Path::new(p).starts_with(root) && !seen.contains(p))
+        .map(|(id, _)| id)
+        .collect();
+    for id in &missing {
+        tx.execute(
+            "UPDATE tracks SET status = 'gone', gone_at = ?2,
+                    gone_reason = 'file missing on rescan' WHERE id = ?1",
+            params![id, now],
+        )?;
+    }
+    Ok(missing.len())
+}

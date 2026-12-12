@@ -98,6 +98,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     }
     let conn = Connection::open(path)
         .with_context(|| format!("could not open catalog at {}", path.display()))?;
+    // Matching workers and a review session may share the file.
+    conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
     conn.execute_batch(SCHEMA)?;
     Ok(conn)

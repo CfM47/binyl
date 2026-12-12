@@ -51,6 +51,9 @@ enum Command {
         /// Stop after this many releases
         #[arg(long)]
         limit: Option<usize>,
+        /// Requests kept in flight; the rate stays at one a second regardless
+        #[arg(long, default_value_t = 4)]
+        jobs: usize,
     },
     /// Accept or reject the MusicBrainz matches that need a human
     Review {
@@ -69,14 +72,15 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
-    let mut conn = db::open(&db::default_path()?)?;
+    let db_path = db::default_path()?;
+    let mut conn = db::open(&db_path)?;
     match cli.command {
         Command::Scan { path } => commands::scan::run(&mut conn, &path),
         Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
         Command::Show { query } => commands::show::run(&conn, &query),
         Command::Stats => commands::stats::run(&conn),
-        Command::Match { query, redo, limit } => {
-            commands::match_cmd::run(&conn, &query, redo, limit)
+        Command::Match { query, redo, limit, jobs } => {
+            commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs)
         }
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

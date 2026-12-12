@@ -9,6 +9,7 @@
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BASE: &str = "https://musicbrainz.org/ws/2";
@@ -18,7 +19,6 @@ const MIN_GAP: Duration = Duration::from_millis(1100);
 pub struct Client<'a> {
     http: reqwest::blocking::Client,
     conn: &'a Connection,
-    last: Option<Instant>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -165,12 +165,31 @@ impl<'a> Client<'a> {
             .user_agent(USER_AGENT)
             .timeout(Duration::from_secs(30))
             .build()?;
-        Ok(Self { http, conn, last: None })
+        Ok(Self { http, conn })
     }
 
     /// Albums, EPs and singles by title and artist. One request.
     pub fn search_release_groups(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
-        let mut query = format!("releasegroup:\"{}\"", lucene_escape(title));
+        self.group_query(artist, &format!("releasegroup:\"{}\"", lucene_escape(title)), limit)
+    }
+
+    /// The same search with every title word fuzzy, for typos in folder
+    /// names ("Reing in Blood"). Costs one more request, so only on a miss.
+    pub fn fuzzy_release_groups(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
+        let words: Vec<String> = title
+            .split_whitespace()
+            .map(lucene_escape)
+            .filter(|w| !w.is_empty())
+            .map(|w| if w.chars().count() > 3 { format!("{w}~") } else { w })
+            .collect();
+        if words.is_empty() {
+            return Ok(vec![]);
+        }
+        self.group_query(artist, &format!("releasegroup:({})", words.join(" ")), limit)
+    }
+
+    fn group_query(&mut self, artist: &str, title_clause: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
+        let mut query = title_clause.to_string();
         if !artist.is_empty() {
             query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(artist)));
         }
@@ -225,25 +244,23 @@ impl<'a> Client<'a> {
         if let Some(body) = cached {
             return Ok(body);
         }
-        for attempt in 0..4 {
-            if let Some(last) = self.last {
-                let wait = MIN_GAP.saturating_sub(last.elapsed());
-                std::thread::sleep(wait);
-            }
-            self.last = Some(Instant::now());
+        // MusicBrainz answers 503 both when we go too fast and when it is
+        // simply busy; give it up to a minute before giving up on a request.
+        for attempt in 0..6 {
+            wait_turn();
             let response = self.http.get(url).send();
             let response = match response {
                 Ok(r) => r,
-                Err(e) if attempt < 3 => {
+                Err(e) if attempt < 5 => {
                     eprintln!("musicbrainz: {e}, retrying");
-                    std::thread::sleep(Duration::from_secs(2 << attempt));
+                    back_off(Duration::from_secs(1 << attempt));
                     continue;
                 }
                 Err(e) => return Err(e.into()),
             };
             let status = response.status();
             if status.as_u16() == 503 || status.as_u16() == 429 {
-                std::thread::sleep(Duration::from_secs(2 << attempt));
+                back_off(Duration::from_secs(1 << attempt));
                 continue;
             }
             if !status.is_success() {
@@ -258,6 +275,30 @@ impl<'a> Client<'a> {
         }
         bail!("musicbrainz kept refusing {url}")
     }
+}
+
+/// When the next request may start, shared by every client in the process.
+/// Requests are paced by when they start, not when they finish: a slow
+/// response does not hold the next one back, so a few workers in flight
+/// keep the pipe full at exactly one request a second.
+static NEXT_SLOT: Mutex<Option<Instant>> = Mutex::new(None);
+
+fn wait_turn() {
+    let now = Instant::now();
+    let slot = {
+        let mut next = NEXT_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+        let slot = next.map_or(now, |n| n.max(now));
+        *next = Some(slot + MIN_GAP);
+        slot
+    };
+    std::thread::sleep(slot.saturating_duration_since(now));
+}
+
+/// MusicBrainz said slow down: push every worker's next request back.
+fn back_off(by: Duration) {
+    let mut next = NEXT_SLOT.lock().unwrap_or_else(|e| e.into_inner());
+    let later = Instant::now() + by;
+    *next = Some(next.map_or(later, |n| n.max(later)));
 }
 
 fn lucene_escape(text: &str) -> String {

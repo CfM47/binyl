@@ -4,6 +4,11 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 use serde_json::json;
+use std::collections::VecDeque;
+use std::path::Path;
+use std::sync::{Arc, Mutex, mpsc};
+
+use crate::db;
 
 use crate::matcher::{self, AUTO_ACCEPT, LocalTrack, PROPOSE};
 use crate::musicbrainz::{Client, Release};
@@ -14,17 +19,51 @@ struct Pending {
     title: String,
 }
 
-pub fn run(conn: &Connection, query: &str, redo: bool, limit: Option<usize>) -> Result<()> {
-    let mut client = Client::new(conn)?;
-    let releases = releases_to_match(conn, query, redo)?;
-    let total = limit.map_or(releases.len(), |l| l.min(releases.len()));
-    let (mut auto, mut pending, mut none) = (0, 0, 0);
+pub fn run(
+    conn: &Connection,
+    db_path: &Path,
+    query: &str,
+    redo: bool,
+    limit: Option<usize>,
+    jobs: usize,
+) -> Result<()> {
+    let mut releases = releases_to_match(conn, query, redo)?;
+    releases.truncate(limit.unwrap_or(usize::MAX));
+    let total = releases.len();
+    let queue = Arc::new(Mutex::new(VecDeque::from(releases)));
+    let (send, results) = mpsc::channel();
 
-    for (i, release) in releases.iter().take(total).enumerate() {
-        let local = local_tracks(conn, release.id)?;
-        let (best, candidates) = match best_candidate(&mut client, release, &local) {
+    // Workers only talk to MusicBrainz; the requests themselves are paced
+    // globally, so more workers just means less time waiting on slow replies.
+    let workers: Vec<_> = (0..jobs.max(1))
+        .map(|_| {
+            let queue = Arc::clone(&queue);
+            let send = send.clone();
+            let db_path = db_path.to_path_buf();
+            std::thread::spawn(move || -> Result<()> {
+                let conn = db::open(&db_path)?;
+                let mut client = Client::new(&conn)?;
+                loop {
+                    let Some(release) = queue.lock().unwrap_or_else(|e| e.into_inner()).pop_front() else {
+                        return Ok(());
+                    };
+                    let found = local_tracks(&conn, release.id)
+                        .and_then(|local| best_candidate(&mut client, &release, &local));
+                    if send.send((release, found)).is_err() {
+                        return Ok(());
+                    }
+                }
+            })
+        })
+        .collect();
+    drop(send);
+
+    let (mut auto, mut pending, mut none, mut failed) = (0, 0, 0, 0);
+    for (i, (release, found)) in results.into_iter().enumerate() {
+        let (best, candidates) = match found {
             Ok(found) => found,
             Err(e) => {
+                failed += 1;
                 println!("[{}/{total}] {} - {}: {e:#}", i + 1, release.artist, release.title);
                 continue;
             }
@@ -69,7 +108,10 @@ pub fn run(conn: &Connection, query: &str, redo: bool, limit: Option<usize>) -> 
             release.title
         );
     }
-    println!("\n{auto} auto, {pending} to review, {none} unmatched");
+    for worker in workers {
+        worker.join().map_err(|_| anyhow::anyhow!("a matching worker panicked"))??;
+    }
+    println!("\n{auto} auto, {pending} to review, {none} unmatched, {failed} failed (run again to retry)");
     Ok(())
 }
 
@@ -131,6 +173,12 @@ fn best_candidate(
     let title = matcher::strip_extras(&release.title);
     let title = if title.is_empty() { release.title.clone() } else { title };
     let mut groups = client.search_release_groups(&release.artist, &title, 10)?;
+    let close = |groups: &[crate::musicbrainz::ReleaseGroup]| {
+        groups.iter().any(|g| matcher::text_similarity(&title, &g.title) >= 0.8)
+    };
+    if !close(&groups) {
+        groups.extend(client.fuzzy_release_groups(&release.artist, &title, 10)?);
+    }
     if groups.is_empty() && !release.artist.is_empty() {
         groups = client.search_release_groups("", &title, 10)?;
     }

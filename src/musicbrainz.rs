@@ -46,6 +46,13 @@ pub struct ReleaseGroup {
     pub secondary_types: Vec<String>,
     #[serde(rename = "first-release-date")]
     pub first_release_date: Option<String>,
+    /// Only on search results.
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub score: Option<i64>,
+    #[serde(rename = "artist-credit", default)]
+    pub artist_credit: Vec<ArtistCredit>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -139,6 +146,12 @@ struct SearchResponse {
     releases: Vec<Release>,
 }
 
+#[derive(Deserialize)]
+struct GroupSearchResponse {
+    #[serde(rename = "release-groups")]
+    release_groups: Vec<ReleaseGroup>,
+}
+
 impl<'a> Client<'a> {
     pub fn new(conn: &'a Connection) -> Result<Self> {
         conn.execute_batch(
@@ -153,6 +166,33 @@ impl<'a> Client<'a> {
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self { http, conn, last: None })
+    }
+
+    /// Albums, EPs and singles by title and artist. One request.
+    pub fn search_release_groups(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<ReleaseGroup>> {
+        let mut query = format!("releasegroup:\"{}\"", lucene_escape(title));
+        if !artist.is_empty() {
+            query.push_str(&format!(" AND artist:\"{}\"", lucene_escape(artist)));
+        }
+        let url = reqwest::Url::parse_with_params(
+            &format!("{BASE}/release-group/"),
+            &[("query", query.as_str()), ("fmt", "json"), ("limit", &limit.to_string())],
+        )?;
+        let body = self.get(url.as_str())?;
+        let parsed: GroupSearchResponse = serde_json::from_str(&body).context("bad release-group search response")?;
+        Ok(parsed.release_groups)
+    }
+
+    /// Every edition of a release group with full tracklists, in one request.
+    /// MusicBrainz caps the page by total tracks, so a group with dozens of
+    /// editions comes back partial; the first page is plenty to match on.
+    pub fn group_releases(&mut self, group_id: &str) -> Result<Vec<Release>> {
+        let url = format!(
+            "{BASE}/release?release-group={group_id}&inc=recordings+artist-credits+labels+release-groups&limit=100&fmt=json"
+        );
+        let body = self.get(&url)?;
+        let parsed: SearchResponse = serde_json::from_str(&body).context("bad release browse response")?;
+        Ok(parsed.releases)
     }
 
     pub fn search_releases(&mut self, artist: &str, title: &str, limit: usize) -> Result<Vec<Release>> {

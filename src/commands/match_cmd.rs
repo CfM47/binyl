@@ -8,9 +8,6 @@ use serde_json::json;
 use crate::matcher::{self, AUTO_ACCEPT, LocalTrack, PROPOSE};
 use crate::musicbrainz::{Client, Release};
 
-/// Search hits fetched in full per local release. Each costs a second.
-const CANDIDATES: usize = 3;
-
 struct Pending {
     id: i64,
     artist: String,
@@ -120,8 +117,12 @@ fn local_tracks(conn: &Connection, release_id: i64) -> Result<Vec<LocalTrack>> {
 
 type Best = Option<(Release, matcher::Scored)>;
 
-/// Search by artist and cleaned-up title, fetch the hits whose size is
-/// closest to what is on disk, and keep the one that explains it best.
+/// Release groups tried per local release; each costs one request.
+const GROUPS: usize = 2;
+
+/// Find the release group (the album, across all its editions) by title and
+/// artist, then score every edition of it at once. Two requests for most
+/// releases, three when the first group is not convincing.
 fn best_candidate(
     client: &mut Client,
     release: &Pending,
@@ -129,28 +130,66 @@ fn best_candidate(
 ) -> Result<(Best, Vec<serde_json::Value>)> {
     let title = matcher::strip_extras(&release.title);
     let title = if title.is_empty() { release.title.clone() } else { title };
-    let mut hits = client.search_releases(&release.artist, &title, 25)?;
-    if hits.is_empty() && !release.artist.is_empty() {
-        hits = client.search_releases("", &title, 25)?;
+    let mut groups = client.search_release_groups(&release.artist, &title, 10)?;
+    if groups.is_empty() && !release.artist.is_empty() {
+        groups = client.search_release_groups("", &title, 10)?;
     }
-    // Closest track count first; MusicBrainz's own relevance breaks ties.
-    let have = local.len() as i64;
-    hits.sort_by_key(|h| {
-        let count = h.track_count();
-        let short = if count < have { 1000 } else { 0 };
-        (short + (count - have).abs(), -h.score.unwrap_or(0))
+    // A handful of tracks may well be a single; a full folder is not. Plain
+    // studio releases beat the live bootlegs and compilations that share
+    // their name, and the artist has to fit too.
+    let wants_single = local.len() <= 3;
+    let rank = |g: &crate::musicbrainz::ReleaseGroup| {
+        let single = g.primary_type.as_deref() == Some("Single");
+        let type_fit = if single == wants_single { 0.1 } else { 0.0 };
+        let plain = if g.secondary_types.is_empty() && g.primary_type.is_some() { 0.1 } else { 0.0 };
+        let artist = if release.artist.is_empty() {
+            0.0
+        } else {
+            0.2 * matcher::text_similarity(&release.artist, &crate::musicbrainz::credit_string(&g.artist_credit))
+        };
+        matcher::text_similarity(&title, &g.title) + type_fit + plain + artist
+            + g.score.unwrap_or(0) as f64 / 1000.0
+    };
+    groups.sort_by(|a, b| {
+        rank(b).total_cmp(&rank(a)).then_with(|| {
+            let date = |g: &crate::musicbrainz::ReleaseGroup| {
+                g.first_release_date.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "9999".into())
+            };
+            date(a).cmp(&date(b))
+        })
     });
-    hits.dedup_by(|a, b| a.title == b.title && a.track_count() == b.track_count() && a.date == b.date);
 
     let mut best: Best = None;
     let mut candidates = Vec::new();
-    for hit in hits.iter().take(CANDIDATES) {
-        let full = client.release(&hit.id)?;
-        let scored = matcher::score(&release.title, local, &full);
-        candidates.push(json!({ "mbid": full.id, "score": scored.score }));
-        if best.as_ref().is_none_or(|(_, b)| scored.score > b.score) {
-            best = Some((full, scored));
+    for group in groups.iter().take(GROUPS) {
+        for edition in client.group_releases(&group.id)? {
+            let scored = matcher::score(&release.title, local, &edition);
+            if best.as_ref().is_none_or(|(b, s)| better(&edition, &scored, b, s, local.len())) {
+                best = Some((edition, scored));
+            }
+        }
+        if let Some((r, s)) = &best {
+            candidates.push(json!({ "group": group.id, "mbid": r.id, "score": s.score }));
+            if s.score >= AUTO_ACCEPT {
+                break;
+            }
         }
     }
     Ok((best, candidates))
+}
+
+/// Higher score wins; among editions that explain the files equally well,
+/// prefer an official one with the same number of tracks, then the oldest.
+fn better(a: &Release, sa: &matcher::Scored, b: &Release, sb: &matcher::Scored, have: usize) -> bool {
+    if (sa.score - sb.score).abs() > 1e-6 {
+        return sa.score > sb.score;
+    }
+    let key = |r: &Release| {
+        (
+            r.status.as_deref() != Some("Official"),
+            (r.track_count() - have as i64).abs(),
+            r.date.clone().filter(|d| !d.is_empty()).unwrap_or_else(|| "9999".into()),
+        )
+    };
+    key(a) < key(b)
 }

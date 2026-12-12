@@ -108,7 +108,16 @@ pub fn open(path: &Path) -> Result<Connection> {
 
 /// Columns added after a table first shipped. SQLite has no
 /// `ADD COLUMN IF NOT EXISTS`, so a duplicate-column error means done.
-const MIGRATIONS: &[&str] = &["ALTER TABLE matches ADD COLUMN release_json TEXT"];
+const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE matches ADD COLUMN release_json TEXT",
+    "ALTER TABLE matches ADD COLUMN applied_at TEXT",
+    "ALTER TABLE releases ADD COLUMN artist_credit TEXT",
+    "ALTER TABLE releases ADD COLUMN release_type TEXT",
+    "ALTER TABLE releases ADD COLUMN label TEXT",
+    "ALTER TABLE releases ADD COLUMN group_mbid TEXT",
+    "ALTER TABLE releases ADD COLUMN edition_date TEXT",
+    "ALTER TABLE tracks ADD COLUMN track_total INTEGER",
+];
 
 fn migrate(conn: &Connection) -> Result<()> {
     for sql in MIGRATIONS {

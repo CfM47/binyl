@@ -56,6 +56,14 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         jobs: usize,
     },
+    /// Take accepted matches into the catalog (files are not touched yet)
+    Apply {
+        #[arg(default_value = "")]
+        query: String,
+        /// Show what would change without saving it
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Accept or reject the MusicBrainz matches that need a human
     Review {
         #[arg(default_value = "")]
@@ -83,6 +91,7 @@ fn main() -> Result<()> {
         Command::Match { query, redo, limit, jobs } => {
             commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs)
         }
+        Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }
 }

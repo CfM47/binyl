@@ -1,3 +1,4 @@
+mod ascii;
 mod commands;
 mod credits;
 mod db;

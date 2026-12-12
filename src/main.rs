@@ -1,6 +1,7 @@
 mod commands;
 mod credits;
 mod db;
+mod musicbrainz;
 mod tags;
 mod ui;
 

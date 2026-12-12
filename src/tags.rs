@@ -60,7 +60,7 @@ fn read_lofty(path: &Path) -> Result<FileTags> {
         .context("could not parse")?;
     let props = file.properties();
     let mut out = FileTags {
-        format: format!("{:?}", file.file_type()).to_lowercase(),
+        format: extension(path),
         duration_ms: props.duration().as_millis() as i64,
         bitrate_kbps: props.audio_bitrate().or(props.overall_bitrate()).map(i64::from),
         sample_rate: props.sample_rate().map(i64::from),
@@ -134,7 +134,7 @@ fn read_ffprobe(path: &Path) -> Result<FileTags> {
     let (disc_no, disc_total) = number_pair("disc");
 
     Ok(FileTags {
-        format: format["format_name"].as_str().unwrap_or("unknown").to_string(),
+        format: extension(path),
         title: get("title"),
         artist: get("artist"),
         album_artist: get("album_artist").or_else(|| get("albumartist")),
@@ -163,6 +163,12 @@ fn read_ffprobe(path: &Path) -> Result<FileTags> {
             .any(|s| s["disposition"]["attached_pic"] == 1),
         raw,
     })
+}
+
+fn extension(path: &Path) -> String {
+    path.extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default()
 }
 
 /// Trim, and treat blank as absent: plenty of files carry a title of "   ".

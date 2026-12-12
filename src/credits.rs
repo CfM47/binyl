@@ -57,6 +57,35 @@ fn drop_featured_from_main(credit: &mut Credit) {
     credit.main = main;
 }
 
+/// One artist in a structured credit, as MusicBrainz gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Named {
+    pub name: String,
+    pub sort_name: String,
+    pub mbid: String,
+}
+
+/// Split a MusicBrainz artist credit at its "feat." join phrase: everyone
+/// before it is a main artist, everyone after it a guest.
+pub fn split_musicbrainz(credit: &[crate::musicbrainz::ArtistCredit]) -> (Vec<Named>, Vec<Named>) {
+    let mut main = Vec::new();
+    let mut featured = Vec::new();
+    let mut guests = false;
+    for c in credit {
+        let named = Named {
+            name: crate::ascii::punctuation(&c.name),
+            sort_name: crate::ascii::punctuation(&c.artist.sort_name),
+            mbid: c.artist.id.clone(),
+        };
+        if guests { featured.push(named) } else { main.push(named) }
+        let join = format!(" {} ", c.joinphrase.trim().to_lowercase());
+        if ["feat.", "feat", "ft.", "ft", "featuring", "with"].iter().any(|m| join.contains(&format!(" {m} "))) {
+            guests = true;
+        }
+    }
+    (main, featured)
+}
+
 fn split_feat(text: &str) -> (&str, Option<&str>) {
     let lower = text.to_lowercase();
     // Lowercasing can change byte lengths outside ASCII; only trust the
@@ -157,6 +186,22 @@ mod tests {
     fn comma_band_name_kept() {
         let c = parse("Earth, Wind & Fire", Some("September"));
         assert_eq!(c.main, names(&["Earth, Wind & Fire"]));
+    }
+
+    #[test]
+    fn splits_musicbrainz_credit() {
+        use crate::musicbrainz::{Artist, ArtistCredit};
+        let c = |name: &str, join: &str| ArtistCredit {
+            name: name.into(),
+            joinphrase: join.into(),
+            artist: Artist { id: name.into(), name: name.into(), sort_name: name.into() },
+        };
+        let (main, feat) = split_musicbrainz(&[c("Metallica", " & "), c("San Francisco Symphony", "")]);
+        assert_eq!(main.len(), 2);
+        assert!(feat.is_empty());
+        let (main, feat) = split_musicbrainz(&[c("Polyphia", " feat. "), c("Mateus Asato", "")]);
+        assert_eq!(main[0].name, "Polyphia");
+        assert_eq!(feat[0].name, "Mateus Asato");
     }
 
     #[test]

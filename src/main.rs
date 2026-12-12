@@ -60,6 +60,12 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         jobs: usize,
     },
+    /// Write a checklist of what to tidy by hand, folder by folder
+    Issues {
+        /// Markdown file to write; omit to print
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Take accepted matches into the catalog (files are not touched yet)
     Apply {
         #[arg(default_value = "")]
@@ -95,6 +101,7 @@ fn main() -> Result<()> {
         Command::Match { query, redo, limit, jobs } => {
             commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs)
         }
+        Command::Issues { output } => commands::issues::run(&conn, output.as_deref()),
         Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

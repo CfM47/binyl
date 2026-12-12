@@ -21,9 +21,31 @@ pub fn punctuation(text: &str) -> String {
     out
 }
 
+/// Undo stylised spellings for searching: "KoЯn" is filed as "Korn".
+/// Only Cyrillic and Greek look-alikes of Latin letters are folded.
+pub fn search_fold(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            'Я' => 'R',
+            'я' => 'r',
+            'И' => 'N',
+            'и' => 'n',
+            'Λ' | 'Д' => 'A',
+            'Σ' | 'Ξ' => 'E',
+            _ => c,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folds_stylised_names() {
+        assert_eq!(search_fold("KoЯn"), "KoRn");
+        assert_eq!(search_fold("Måneskin"), "Måneskin");
+    }
 
     #[test]
     fn flattens_musicbrainz_style() {

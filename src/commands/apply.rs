@@ -15,7 +15,6 @@ use crate::musicbrainz::{Client, Release};
 struct Ready {
     release_id: i64,
     mbid: String,
-    pairs: Vec<Pair>,
     release: Option<Release>,
 }
 
@@ -67,21 +66,20 @@ pub fn run(conn: &mut Connection, query: &str, dry_run: bool) -> Result<()> {
 
 fn ready(conn: &Connection, query: &str) -> Result<Vec<Ready>> {
     let mut stmt = conn.prepare(
-        "SELECT m.release_id, m.mbid, m.pairs_json, m.release_json
+        "SELECT m.release_id, m.mbid, m.release_json
            FROM matches m JOIN releases r ON r.id = m.release_id
            LEFT JOIN artists a ON a.id = r.artist_id
           WHERE m.status IN ('auto','accepted') AND m.applied_at IS NULL AND m.mbid IS NOT NULL
+            AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'owned')
             AND (COALESCE(a.name, '') || ' ' || r.title) LIKE '%' || ?1 || '%'
           ORDER BY a.name COLLATE NOCASE, r.year",
     )?;
     let rows = stmt
         .query_map([query], |r| {
-            let pairs: String = r.get(2)?;
-            let release: Option<String> = r.get(3)?;
+            let release: Option<String> = r.get(2)?;
             Ok(Ready {
                 release_id: r.get(0)?,
                 mbid: r.get(1)?,
-                pairs: serde_json::from_str(&pairs).unwrap_or_default(),
                 release: release.and_then(|j| serde_json::from_str(&j).ok()),
             })
         })?
@@ -130,6 +128,10 @@ fn apply_one(tx: &Transaction, item: &Ready, release: &Release) -> Result<(Strin
         [item.release_id],
         |r| r.get(0),
     )?;
+    // Pair again from the files as they are now: the stored pairs date from
+    // the match, and files may have been fixed, moved or removed since.
+    let local = crate::commands::match_cmd::local_tracks(tx, item.release_id)?;
+    let pairs: Vec<Pair> = crate::matcher::score(&before, &local, release).pairs;
     let (main, _) = split_musicbrainz(&release.artist_credit);
     let artist_id = main.first().map(|m| artist(tx, m)).transpose()?;
 
@@ -188,7 +190,7 @@ fn apply_one(tx: &Transaction, item: &Ready, release: &Release) -> Result<(Strin
         })
         .collect();
     let mut changed = 0;
-    for pair in &item.pairs {
+    for pair in &pairs {
         let Some((track, medium_total)) = remote.get(&(pair.disc, pair.position)) else {
             continue;
         };

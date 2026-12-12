@@ -169,7 +169,7 @@ fn releases_to_match(conn: &Connection, query: &str, redo: bool) -> Result<Vec<P
     Ok(rows)
 }
 
-fn local_tracks(conn: &Connection, release_id: i64) -> Result<Vec<LocalTrack>> {
+pub(crate) fn local_tracks(conn: &Connection, release_id: i64) -> Result<Vec<LocalTrack>> {
     let mut stmt = conn.prepare(
         "SELECT id, disc_no, track_no, title, COALESCE(duration_ms, 0) FROM tracks
           WHERE release_id = ?1 AND status = 'owned'",

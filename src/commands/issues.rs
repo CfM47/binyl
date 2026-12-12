@@ -399,7 +399,8 @@ fn folders(conn: &Connection, report: &mut Report) -> Result<()> {
 
 fn duplicates(conn: &Connection, report: &mut Report) -> Result<()> {
     let mut stmt = conn.prepare(
-        "SELECT LOWER(COALESCE(t.artist_credit, '')), LOWER(t.title), f.path, f.bitrate_kbps
+        "SELECT LOWER(COALESCE(t.artist_credit, '')), LOWER(t.title), f.path, f.bitrate_kbps,
+                COALESCE(t.duration_ms, 0)
            FROM tracks t JOIN files f ON f.track_id = t.id
           WHERE t.status = 'owned' AND t.title IS NOT NULL
             AND (LOWER(COALESCE(t.artist_credit, '')), LOWER(t.title)) IN (
@@ -408,16 +409,30 @@ fn duplicates(conn: &Connection, report: &mut Report) -> Result<()> {
                  GROUP BY 1, 2 HAVING COUNT(*) > 1)
           ORDER BY 1, 2, f.bitrate_kbps DESC",
     )?;
-    type Copies = Vec<(String, Option<i64>)>;
+    type Copies = Vec<(String, Option<i64>, i64)>;
     let mut groups: BTreeMap<(String, String), Copies> = BTreeMap::new();
-    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))? {
-        let (artist, title, path, kbps): (String, String, String, Option<i64>) = row?;
-        groups.entry((artist, title)).or_default().push((path, kbps));
+    for row in stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))? {
+        let (artist, title, path, kbps, ms): (String, String, String, Option<i64>, i64) = row?;
+        groups.entry((artist, title)).or_default().push((path, kbps, ms));
     }
-    for ((_, _), copies) in groups {
+    // Same title and artist is not enough: a live take or a remix runs a
+    // different length. Copies within two seconds of each other are the
+    // same recording.
+    let clusters = groups.into_values().flat_map(|mut copies| {
+        copies.sort_by_key(|c| c.2);
+        let mut out: Vec<Copies> = Vec::new();
+        for copy in copies {
+            match out.last_mut() {
+                Some(last) if (copy.2 - last[0].2).abs() <= 2_000 => last.push(copy),
+                _ => out.push(vec![copy]),
+            }
+        }
+        out.into_iter().filter(|c| c.len() > 1)
+    });
+    for copies in clusters {
         let where_: Vec<String> = copies
             .iter()
-            .map(|(p, k)| {
+            .map(|(p, k, _)| {
                 let folder = file_name(&parent(p));
                 format!("\"{folder}/{}\" ({} kbps)", file_name(p), k.map(|k| k.to_string()).unwrap_or("?".into()))
             })
@@ -425,7 +440,7 @@ fn duplicates(conn: &Connection, report: &mut Report) -> Result<()> {
         report.add(
             &parent(&copies[0].0),
             Kind::Duplicate,
-            format!("{}. Keep one (live and remastered versions are fine to keep).", where_.join(" and ")),
+            format!("{}. Same length: likely the same recording, keep the better one.", where_.join(" and ")),
         );
     }
     Ok(())

@@ -80,8 +80,9 @@ pub fn run(
             _ => none += 1,
         }
         conn.execute(
-            "INSERT OR REPLACE INTO matches(release_id, mbid, score, status, pairs_json, candidates, matched_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT OR REPLACE INTO matches(release_id, mbid, score, status, pairs_json, candidates,
+                                            matched_at, release_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             params![
                 release.id,
                 mbid,
@@ -89,7 +90,8 @@ pub fn run(
                 status,
                 serde_json::to_string(pairs)?,
                 serde_json::to_string(&candidates)?,
-                chrono::Utc::now().to_rfc3339()
+                chrono::Utc::now().to_rfc3339(),
+                best.as_ref().map(|(r, _)| serde_json::to_string(r)).transpose()?
             ],
         )?;
         let found = best

@@ -8,7 +8,7 @@
 
 use anyhow::{Context, Result, bail};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -21,7 +21,7 @@ pub struct Client<'a> {
     conn: &'a Connection,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArtistCredit {
     pub name: String,
     #[serde(default)]
@@ -29,7 +29,7 @@ pub struct ArtistCredit {
     pub artist: Artist,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Artist {
     pub id: String,
     pub name: String,
@@ -37,7 +37,7 @@ pub struct Artist {
     pub sort_name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReleaseGroup {
     pub id: String,
     #[serde(rename = "primary-type")]
@@ -55,14 +55,14 @@ pub struct ReleaseGroup {
     pub artist_credit: Vec<ArtistCredit>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Recording {
     pub id: String,
     pub title: String,
     pub length: Option<i64>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Track {
     pub position: i64,
     pub title: String,
@@ -72,7 +72,7 @@ pub struct Track {
     pub recording: Recording,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Medium {
     /// Absent from search results, which only carry track counts.
     #[serde(default = "first")]
@@ -84,19 +84,19 @@ pub struct Medium {
     pub track_count: i64,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Label {
     pub name: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LabelInfo {
     #[serde(rename = "catalog-number")]
     pub catalog_number: Option<String>,
     pub label: Option<Label>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Release {
     pub id: String,
     pub title: String,

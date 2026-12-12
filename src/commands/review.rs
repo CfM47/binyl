@@ -4,10 +4,10 @@
 use anyhow::Result;
 use inquire::Select;
 use rusqlite::{Connection, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::matcher::Pair;
-use crate::musicbrainz::Client;
+use crate::musicbrainz::{Client, Release};
 use crate::ui::{duration, fit};
 
 struct Item {
@@ -17,12 +17,56 @@ struct Item {
     mbid: String,
     score: f64,
     pairs: Vec<Pair>,
+    /// Stored by `match`; older rows fall back to a lookup.
+    release: Option<Release>,
 }
 
 pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
+    let mut client = Client::new(conn)?;
+    let mut seen = HashSet::new();
+    let mut reviewed = 0;
+    // `match` may still be running in the background: when the queue runs
+    // dry, look again, so new arrivals are picked up without restarting.
+    loop {
+        let items: Vec<Item> = queue(conn, query, include_auto)?
+            .into_iter()
+            .filter(|i| !seen.contains(&i.release_id))
+            .collect();
+        if items.is_empty() {
+            break;
+        }
+        for item in &items {
+            seen.insert(item.release_id);
+            reviewed += 1;
+            crate::ui::clear_screen();
+            println!("[{reviewed}, {} more queued] score {:.2}\n", items.len() - 1, item.score);
+            show(conn, &mut client, item)?;
+            let choice = Select::new("", vec!["Accept", "Reject", "Skip", "Quit"]).prompt()?;
+            let status = match choice {
+                "Accept" => "accepted",
+                "Reject" => "rejected",
+                "Skip" => continue,
+                _ => return Ok(()),
+            };
+            conn.execute(
+                "UPDATE matches SET status = ?2 WHERE release_id = ?1",
+                params![item.release_id, status],
+            )?;
+        }
+    }
+    if reviewed == 0 {
+        println!("nothing to review.");
+    } else {
+        println!("queue empty. If `binyl match` is still running, more will arrive: run review again.");
+    }
+    Ok(())
+}
+
+fn queue(conn: &Connection, query: &str, include_auto: bool) -> Result<Vec<Item>> {
     let statuses = if include_auto { "'pending','auto'" } else { "'pending'" };
     let sql = format!(
-        "SELECT m.release_id, COALESCE(a.name, ''), r.title, m.mbid, m.score, m.pairs_json
+        "SELECT m.release_id, COALESCE(a.name, ''), r.title, m.mbid, m.score, m.pairs_json,
+                m.release_json
            FROM matches m JOIN releases r ON r.id = m.release_id
            LEFT JOIN artists a ON a.id = r.artist_id
           WHERE m.status IN ({statuses}) AND m.mbid IS NOT NULL
@@ -30,9 +74,10 @@ pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
           ORDER BY m.score DESC"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let items: Vec<Item> = stmt
+    let items = stmt
         .query_map([query], |r| {
             let pairs: String = r.get(5)?;
+            let release: Option<String> = r.get(6)?;
             Ok(Item {
                 release_id: r.get(0)?,
                 artist: r.get(1)?,
@@ -40,39 +85,20 @@ pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
                 mbid: r.get(3)?,
                 score: r.get(4)?,
                 pairs: serde_json::from_str(&pairs).unwrap_or_default(),
+                release: release.and_then(|j| serde_json::from_str(&j).ok()),
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
-    if items.is_empty() {
-        println!("nothing to review.");
-        return Ok(());
-    }
-
-    let mut client = Client::new(conn)?;
-    let total = items.len();
-    for (i, item) in items.iter().enumerate() {
-        crate::ui::clear_screen();
-        println!("[{}/{total}] score {:.2}\n", i + 1, item.score);
-        show(conn, &mut client, item)?;
-        let choice = Select::new("", vec!["Accept", "Reject", "Skip", "Quit"]).prompt()?;
-        let status = match choice {
-            "Accept" => "accepted",
-            "Reject" => "rejected",
-            "Skip" => continue,
-            _ => break,
-        };
-        conn.execute(
-            "UPDATE matches SET status = ?2 WHERE release_id = ?1",
-            params![item.release_id, status],
-        )?;
-    }
-    Ok(())
+    Ok(items)
 }
 
 /// Local tracks on the left, the MusicBrainz track each was paired with on
 /// the right; unpaired tracks on either side are shown too.
 fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
-    let release = client.release(&item.mbid)?;
+    let release = match &item.release {
+        Some(r) => r.clone(),
+        None => client.release(&item.mbid)?,
+    };
     let year = release
         .release_group
         .as_ref()

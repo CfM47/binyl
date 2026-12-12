@@ -102,7 +102,23 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.busy_timeout(std::time::Duration::from_secs(30))?;
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
     conn.execute_batch(SCHEMA)?;
+    migrate(&conn)?;
     Ok(conn)
+}
+
+/// Columns added after a table first shipped. SQLite has no
+/// `ADD COLUMN IF NOT EXISTS`, so a duplicate-column error means done.
+const MIGRATIONS: &[&str] = &["ALTER TABLE matches ADD COLUMN release_json TEXT"];
+
+fn migrate(conn: &Connection) -> Result<()> {
+    for sql in MIGRATIONS {
+        if let Err(e) = conn.execute(sql, [])
+            && !e.to_string().contains("duplicate column")
+        {
+            return Err(e.into());
+        }
+    }
+    Ok(())
 }
 
 pub fn artist_id(conn: &Connection, name: &str) -> Result<i64> {

@@ -74,6 +74,14 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Write the catalog's metadata into the files' tags (run `apply` first)
+    Write {
+        #[arg(default_value = "")]
+        query: String,
+        /// Show what would change in each file without saving it
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Accept or reject the MusicBrainz matches that need a human
     Review {
         #[arg(default_value = "")]
@@ -106,6 +114,7 @@ fn main() -> Result<()> {
         } => commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs),
         Command::Issues { output } => commands::issues::run(&conn, output.as_deref()),
         Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
+        Command::Write { query, dry_run } => commands::write::run(&conn, &query, dry_run),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }
 }

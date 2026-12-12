@@ -1,0 +1,613 @@
+//! Write what the catalog knows into the files' own tags, so every player
+//! shows it. Only releases taken in with `binyl apply` are written, and
+//! only the fields binyl owns: genre, cover art, comments and lyrics stay.
+
+use anyhow::{Context, Result};
+use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
+use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::probe::Probe;
+use lofty::tag::{ItemKey, Tag};
+use rusqlite::{Connection, params};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+/// What one file should say. `None` leaves the field as the file has it.
+#[derive(Debug, Default)]
+struct Wanted {
+    title: Option<String>,
+    artist: Option<String>,
+    artist_sort: Option<String>,
+    album: String,
+    album_artist: Option<String>,
+    album_artist_sort: Option<String>,
+    track: Option<u32>,
+    track_total: Option<u32>,
+    disc: Option<u32>,
+    disc_total: Option<u32>,
+    year: Option<i64>,
+    label: Option<String>,
+    release_type: Option<String>,
+    recording_mbid: Option<String>,
+    release_mbid: Option<String>,
+    group_mbid: Option<String>,
+    artist_mbid: Option<String>,
+    album_artist_mbid: Option<String>,
+}
+
+struct Target {
+    track_id: String,
+    path: String,
+    wanted: Wanted,
+}
+
+pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
+    let targets = targets(conn, query)?;
+    if targets.is_empty() {
+        println!("nothing to write: run `binyl apply` first.");
+        return Ok(());
+    }
+    let (mut changed, mut same, mut failed) = (0, 0, Vec::new());
+    // Files of one folder share their album fields: show those once, then
+    // only what differs per song.
+    let mut by_folder: Vec<(String, Vec<(String, Diff)>)> = Vec::new();
+    for target in &targets {
+        let path = Path::new(&target.path);
+        let parent = path
+            .parent()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        let diff = match write_one(path, &target.wanted, dry_run) {
+            Ok(d) => d,
+            Err(e) => {
+                failed.push((target.path.clone(), format!("{e:#}")));
+                continue;
+            }
+        };
+        if diff.is_empty() {
+            same += 1;
+            continue;
+        }
+        changed += 1;
+        if !dry_run {
+            remember(conn, target)?;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        match by_folder.last_mut() {
+            Some((folder, files)) if *folder == parent => files.push((name, diff)),
+            _ => by_folder.push((parent, vec![(name, diff)])),
+        }
+    }
+    for (folder, files) in &by_folder {
+        println!("\n{folder}");
+        // A change made the same way to every file is said once.
+        let shared = |field: &str, new: &str| {
+            files.len() > 1
+                && files
+                    .iter()
+                    .all(|(_, d)| d.iter().any(|(f, _, n)| *f == field && n == new))
+        };
+        let mut common: Vec<(&str, String, &str)> = Vec::new();
+        for (_, diff) in files {
+            for (field, old, new) in diff.iter().filter(|(f, _, n)| shared(f, n)) {
+                match common.iter_mut().find(|c| c.0 == *field) {
+                    Some(c) if c.1 != show(old) => c.1 = "(varies)".into(),
+                    Some(_) => {}
+                    None => common.push((field, show(old), new)),
+                }
+            }
+        }
+        if !common.is_empty() {
+            println!("  every file:");
+            for (field, old, new) in &common {
+                println!("      {field:<18} {old}  →  {new}");
+            }
+        }
+        for (name, diff) in files {
+            let own: Vec<_> = diff.iter().filter(|(f, _, n)| !shared(f, n)).collect();
+            if own.is_empty() {
+                continue;
+            }
+            println!("  {name}");
+            for (field, old, new) in own {
+                println!("      {field:<18} {}  →  {new}", show(old));
+            }
+        }
+    }
+
+    println!();
+    if dry_run {
+        println!(
+            "{changed} file(s) would change, {same} already right. Nothing written (--dry-run)."
+        );
+    } else {
+        println!("{changed} file(s) written, {same} already right.");
+    }
+    if !failed.is_empty() {
+        println!(
+            "{} file(s) skipped, their tags could not be read safely:",
+            failed.len()
+        );
+        // Grouped by cause: a few causes explain hundreds of files.
+        let mut causes: Vec<(String, Vec<&str>)> = Vec::new();
+        for (path, err) in &failed {
+            let cause = err.trim_start_matches("tag not readable: ").to_string();
+            match causes.iter_mut().find(|c| c.0 == cause) {
+                Some(c) => c.1.push(path),
+                None => causes.push((cause, vec![path])),
+            }
+        }
+        causes.sort_by_key(|c| std::cmp::Reverse(c.1.len()));
+        for (cause, paths) in &causes {
+            println!("  {} × {cause}, e.g. {}", paths.len(), paths[0]);
+        }
+    }
+    Ok(())
+}
+
+fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, f.path, t.title, t.artist_credit, t.disc_no, t.track_no, t.track_total,
+                t.mbid, r.title, r.artist_credit, r.year, r.label, r.release_type, r.disc_total,
+                r.mbid, r.group_mbid, ra.sort_name, ra.mbid,
+                (SELECT a.sort_name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                  WHERE ta.track_id = t.id AND ta.role = 'main' ORDER BY ta.position LIMIT 1),
+                (SELECT a.mbid FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                  WHERE ta.track_id = t.id AND ta.role = 'main' ORDER BY ta.position LIMIT 1),
+                (SELECT group_concat(name, ' & ') FROM (
+                   SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
+                    WHERE ta.track_id = t.id AND ta.role = 'featured' ORDER BY ta.position))
+           FROM tracks t
+           JOIN files f ON f.track_id = t.id
+           JOIN releases r ON r.id = t.release_id
+           LEFT JOIN artists ra ON ra.id = r.artist_id
+          WHERE t.status = 'owned'
+            -- Only `binyl apply` sets the group id: the release was taken in.
+            AND r.group_mbid IS NOT NULL
+            AND (COALESCE(ra.name, '') || ' ' || r.title) LIKE '%' || ?1 || '%'
+          ORDER BY f.path",
+    )?;
+    let rows = stmt
+        .query_map([query], |r| {
+            let recording: Option<String> = r.get(7)?;
+            // A file the match left unpaired (a bonus track, a stranger)
+            // only gets the album's fields; its own stay as they are.
+            let paired = recording.is_some();
+            let only_paired = |v: Option<String>| if paired { v } else { None };
+            let number = |v: Option<i64>| {
+                if paired {
+                    v.and_then(|n| u32::try_from(n).ok())
+                } else {
+                    None
+                }
+            };
+            let featured: Option<String> = r.get(20)?;
+            let title: Option<String> = r.get(2)?;
+            let title = title.map(|t| with_featured(&t, featured.as_deref()));
+            let release_type: Option<String> = r.get(12)?;
+            Ok(Target {
+                track_id: r.get(0)?,
+                path: r.get(1)?,
+                wanted: Wanted {
+                    title: only_paired(title),
+                    artist: only_paired(r.get(3)?),
+                    artist_sort: only_paired(r.get(18)?),
+                    disc: number(r.get(4)?),
+                    track: number(r.get(5)?),
+                    track_total: number(r.get(6)?),
+                    recording_mbid: recording,
+                    album: r.get(8)?,
+                    album_artist: r.get(9)?,
+                    year: r.get(10)?,
+                    label: r.get(11)?,
+                    release_type: release_type.map(|t| t.to_lowercase().replace(", ", "; ")),
+                    disc_total: r
+                        .get::<_, Option<i64>>(13)?
+                        .and_then(|n| u32::try_from(n).ok()),
+                    release_mbid: r.get(14)?,
+                    group_mbid: r.get(15)?,
+                    album_artist_sort: r.get(16)?,
+                    album_artist_mbid: r.get(17)?,
+                    artist_mbid: only_paired(r.get(19)?),
+                },
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
+}
+
+/// "Love the Way You Lie" with Rihanna as guest reads
+/// "Love the Way You Lie (feat. Rihanna)", unless the title already says so.
+fn with_featured(title: &str, featured: Option<&str>) -> String {
+    match featured {
+        Some(guests) if !guests.is_empty() => {
+            let lower = title.to_lowercase();
+            if ["feat.", "feat ", "ft.", "featuring"]
+                .iter()
+                .any(|m| lower.contains(m))
+            {
+                title.to_string()
+            } else {
+                format!("{title} (feat. {guests})")
+            }
+        }
+        _ => title.to_string(),
+    }
+}
+
+type Diff = Vec<(&'static str, String, String)>;
+
+/// An old value as the reader should see it: stray padding made visible.
+fn show(old: &str) -> String {
+    if old.is_empty() {
+        "(empty)".into()
+    } else if old.trim() != old {
+        format!("{:?}", old)
+    } else {
+        old.to_string()
+    }
+}
+
+/// Bring every tag in the file (ID3v2 and a stale ID3v1, say) in line with
+/// `wanted`, and report what changed. With `dry_run`, nothing is saved.
+fn write_one(path: &Path, wanted: &Wanted, dry_run: bool) -> Result<Diff> {
+    // Some rippers stack a second ID3v2 tag behind the first. Readers
+    // disagree on which one counts, and a save rewrites only one, so the two
+    // are folded into the first (the full one) on a copy before anything else.
+    let Some(stack) = stacked_id3v2(path)? else {
+        return write_tags(path, wanted, dry_run);
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let work = if dry_run {
+        std::env::temp_dir().join(format!("binyl-{}-{name}", uuid::Uuid::new_v4()))
+    } else {
+        // Same folder, so the final rename is atomic; same extension, so the
+        // format is still recognised.
+        path.with_file_name(format!(".binyl-tmp-{name}"))
+    };
+    let result = (|| {
+        unstack(path, &work, stack)?;
+        let mut diff = write_tags(&work, wanted, dry_run)?;
+        diff.insert(
+            0,
+            (
+                "stacked tags",
+                format!("{} ID3v2 tags", stack.count),
+                "folded into one".into(),
+            ),
+        );
+        if !dry_run {
+            std::fs::rename(&work, path).context("could not replace the file")?;
+        }
+        Ok(diff)
+    })();
+    if work.exists() {
+        let _ = std::fs::remove_file(&work);
+    }
+    result
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Stack {
+    /// Where the first tag ends and the last stacked one ends.
+    first_end: u64,
+    last_end: u64,
+    count: usize,
+}
+
+/// ID3v2 tags back to back at the start of the file, if more than one.
+fn stacked_id3v2(path: &Path) -> Result<Option<Stack>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let (mut offset, mut count, mut first_end) = (0u64, 0usize, 0u64);
+    loop {
+        let mut header = [0u8; 10];
+        file.seek(SeekFrom::Start(offset))?;
+        if file.read_exact(&mut header).is_err() || &header[..3] != b"ID3" {
+            break;
+        }
+        let size = header[6..10]
+            .iter()
+            .fold(0u64, |acc, b| (acc << 7) | u64::from(b & 0x7f));
+        let footer = if header[5] & 0x10 != 0 { 10 } else { 0 };
+        offset += 10 + size + footer;
+        count += 1;
+        if count == 1 {
+            first_end = offset;
+        }
+    }
+    Ok((count > 1).then_some(Stack {
+        first_end,
+        last_end: offset,
+        count,
+    }))
+}
+
+/// Copy `from` to `to` without the tags stacked behind the first one.
+fn unstack(from: &Path, to: &Path, stack: Stack) -> Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::File::create(to)?;
+    std::io::copy(&mut (&mut src).take(stack.first_end), &mut dst)?;
+    src.seek(SeekFrom::Start(stack.last_end))?;
+    std::io::copy(&mut src, &mut dst)?;
+    dst.flush()?;
+    dst.sync_all()?;
+    Ok(())
+}
+
+/// Parse errors in places binyl rewrites or that hold nothing.
+const HARMLESS: &[&str] = &[
+    "frame 'TIPL'",
+    "frame 'TYER'",
+    "frame 'TDRC'",
+    "frame 'TDAT'",
+    "frame 'TORY'",
+    "frame 'TDOR'",
+    "Id3v1 tag",
+    "Lyrics3v2 tag",
+];
+
+fn write_tags(path: &Path, wanted: &Wanted, dry_run: bool) -> Result<Diff> {
+    // Strict parsing: a tag lofty can only half-read would be written back
+    // without the half it dropped.
+    let read = |mode| {
+        Probe::open(path)?
+            .options(ParseOptions::new().parsing_mode(mode))
+            .read()
+    };
+    let mut file = match read(ParsingMode::Strict) {
+        Ok(f) => f,
+        Err(e) => {
+            let e = anyhow::Error::new(e);
+            // Broken bits binyl replaces anyway (a date, an ID3v1 tail, an
+            // empty credits list) are not worth refusing the file over.
+            let text = format!("{e:#}");
+            if !HARMLESS.iter().any(|h| text.contains(h)) {
+                return Err(e.context("tag not readable"));
+            }
+            read(ParsingMode::Relaxed).context("tag not readable")?
+        }
+    };
+    if file.primary_tag().is_none() {
+        let kind = file.primary_tag_type();
+        file.insert_tag(Tag::new(kind));
+    }
+    let primary = file.primary_tag_type();
+    let kinds: Vec<_> = file.tags().iter().map(|t| t.tag_type()).collect();
+    let mut diff = Diff::new();
+    for kind in kinds {
+        let Some(tag) = file.tag_mut(kind) else {
+            continue;
+        };
+        let changes = apply(tag, wanted);
+        if kind == primary {
+            diff = changes;
+        }
+    }
+    if !diff.is_empty() && !dry_run {
+        file.save_to_path(path, WriteOptions::default())
+            .context("could not save")?;
+    }
+    Ok(diff)
+}
+
+fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {
+    let mut diff = Diff::new();
+    let mut text = |tag: &mut Tag, field: &'static str, key: ItemKey, value: Option<&str>| {
+        let Some(value) = value.filter(|v| !v.is_empty()) else {
+            return;
+        };
+        let old = tag.get_string(key).unwrap_or_default().to_string();
+        if old != value {
+            diff.push((field, old, value.to_string()));
+            tag.insert_text(key, value.to_string());
+        }
+    };
+    text(tag, "title", ItemKey::TrackTitle, wanted.title.as_deref());
+    text(
+        tag,
+        "artist",
+        ItemKey::TrackArtist,
+        wanted.artist.as_deref(),
+    );
+    text(
+        tag,
+        "artist sort",
+        ItemKey::TrackArtistSortOrder,
+        wanted.artist_sort.as_deref(),
+    );
+    text(tag, "album", ItemKey::AlbumTitle, Some(&wanted.album));
+    // Stale sort fields would file the song under its old name.
+    for (field, key, value) in [
+        (
+            "title sort",
+            ItemKey::TrackTitleSortOrder,
+            wanted.title.as_deref(),
+        ),
+        (
+            "album sort",
+            ItemKey::AlbumTitleSortOrder,
+            Some(wanted.album.as_str()),
+        ),
+    ] {
+        if tag.get_string(key).is_some() {
+            text(tag, field, key, value);
+        }
+    }
+    text(
+        tag,
+        "album artist",
+        ItemKey::AlbumArtist,
+        wanted.album_artist.as_deref(),
+    );
+    text(
+        tag,
+        "album artist sort",
+        ItemKey::AlbumArtistSortOrder,
+        wanted.album_artist_sort.as_deref(),
+    );
+    let numbers = [
+        ("track", ItemKey::TrackNumber, wanted.track),
+        ("tracks", ItemKey::TrackTotal, wanted.track_total),
+        ("disc", ItemKey::DiscNumber, wanted.disc),
+        ("discs", ItemKey::DiscTotal, wanted.disc_total),
+    ];
+    for (field, key, value) in numbers {
+        let value = value.map(|n| n.to_string());
+        // "01" and "1" are the same track number.
+        let old = tag.get_string(key).unwrap_or_default();
+        if value
+            .as_deref()
+            .is_some_and(|v| old.trim_start_matches('0') != v.trim_start_matches('0'))
+        {
+            text(tag, field, key, value.as_deref());
+        }
+    }
+    let year = wanted.year.map(|y| y.to_string());
+    let old_year = tag.get_string(ItemKey::RecordingDate).unwrap_or_default();
+    // Keep a full date that already starts with the right year.
+    if year.as_deref().is_some_and(|y| !old_year.starts_with(y)) {
+        text(tag, "year", ItemKey::RecordingDate, year.as_deref());
+    }
+    text(
+        tag,
+        "original year",
+        ItemKey::OriginalReleaseDate,
+        year.as_deref(),
+    );
+    // ID3v2 saves a label as TPUB, which reads back as the publisher.
+    let label_now = tag
+        .get_string(ItemKey::Label)
+        .or(tag.get_string(ItemKey::Publisher));
+    if wanted.label.as_deref() != label_now {
+        text(tag, "label", ItemKey::Label, wanted.label.as_deref());
+        // An empty publisher would otherwise win the TPUB frame on save.
+        if let Some(label) = wanted.label.as_deref()
+            && tag.get_string(ItemKey::Publisher).is_some()
+        {
+            tag.insert_text(ItemKey::Publisher, label.to_string());
+        }
+    }
+    text(
+        tag,
+        "release type",
+        ItemKey::MusicBrainzReleaseType,
+        wanted.release_type.as_deref(),
+    );
+    text(
+        tag,
+        "recording id",
+        ItemKey::MusicBrainzRecordingId,
+        wanted.recording_mbid.as_deref(),
+    );
+    text(
+        tag,
+        "release id",
+        ItemKey::MusicBrainzReleaseId,
+        wanted.release_mbid.as_deref(),
+    );
+    text(
+        tag,
+        "release group id",
+        ItemKey::MusicBrainzReleaseGroupId,
+        wanted.group_mbid.as_deref(),
+    );
+    text(
+        tag,
+        "artist id",
+        ItemKey::MusicBrainzArtistId,
+        wanted.artist_mbid.as_deref(),
+    );
+    text(
+        tag,
+        "album artist id",
+        ItemKey::MusicBrainzReleaseArtistId,
+        wanted.album_artist_mbid.as_deref(),
+    );
+    diff
+}
+
+/// The file changed under the catalog's feet: note its new size and time so
+/// the next scan does not take it for a new edit by hand.
+fn remember(conn: &Connection, target: &Target) -> Result<()> {
+    let meta = std::fs::metadata(&target.path)?;
+    let mtime = meta
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    conn.execute(
+        "UPDATE files SET size = ?2, mtime = ?3, scanned_at = ?4 WHERE track_id = ?1",
+        params![
+            target.track_id,
+            meta.len() as i64,
+            mtime,
+            chrono::Utc::now().to_rfc3339()
+        ],
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guests_go_in_the_title_once() {
+        assert_eq!(with_featured("Numb", Some("Jay-Z")), "Numb (feat. Jay-Z)");
+        assert_eq!(
+            with_featured("Numb (feat. Jay-Z)", Some("Jay-Z")),
+            "Numb (feat. Jay-Z)"
+        );
+        assert_eq!(with_featured("Numb", None), "Numb");
+    }
+
+    #[test]
+    fn only_differences_are_reported() {
+        let mut tag = Tag::new(lofty::tag::TagType::Id3v2);
+        tag.insert_text(ItemKey::AlbumTitle, "Fever".into());
+        tag.insert_text(ItemKey::TrackNumber, "03".into());
+        let wanted = Wanted {
+            album: "Fever".into(),
+            track: Some(3),
+            title: Some("Pleasure and Pain".into()),
+            ..Default::default()
+        };
+        let diff = apply(&mut tag, &wanted);
+        assert_eq!(diff.len(), 1, "{diff:?}");
+        assert_eq!(diff[0].0, "title");
+        assert!(apply(&mut tag, &wanted).is_empty());
+    }
+
+    #[test]
+    fn stacked_tags_fold_into_the_first() {
+        let dir = std::env::temp_dir().join(format!("binyl-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tag = |body: &[u8]| {
+            let mut t = b"ID3\x03\x00\x00\x00\x00\x00\x00".to_vec();
+            t[9] = body.len() as u8;
+            t.extend_from_slice(body);
+            t
+        };
+        let mut bytes = tag(b"first");
+        bytes.extend(tag(b"second"));
+        bytes.extend_from_slice(b"audio");
+        let (from, to) = (dir.join("a.mp3"), dir.join("b.mp3"));
+        std::fs::write(&from, &bytes).unwrap();
+
+        let stack = stacked_id3v2(&from).unwrap().expect("two tags");
+        assert_eq!(stack.count, 2);
+        unstack(&from, &to, stack).unwrap();
+        let mut expected = tag(b"first");
+        expected.extend_from_slice(b"audio");
+        assert_eq!(std::fs::read(&to).unwrap(), expected);
+        assert!(stacked_id3v2(&to).unwrap().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

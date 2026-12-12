@@ -16,6 +16,10 @@ binyl show "master of"    # a release with its tracks, bitrate and guests
 binyl stats               # size, quality, missing metadata, problems
 binyl match               # find every release on MusicBrainz (resumable)
 binyl review              # accept or reject the uncertain matches
+binyl issues -o list.md   # checklist of what to tidy by hand, by folder
+binyl apply --dry-run     # take the matches into the catalog (files untouched)
+binyl write "fever" --dry-run   # what each file's tags would become
+binyl write "fever"       # write them
 ```
 
 `match` looks up the album (release group) and scores every edition of it
@@ -24,6 +28,16 @@ MusicBrainz allows one request a second, so a first pass over a large library
 takes a while; it is resumable, keeps everything it fetches in the catalog,
 and `review` can run alongside it, picking up new matches as they land.
 Matches scoring 0.90 or more are taken automatically.
+
+`write` only touches releases taken in with `apply`, and only the fields
+binyl owns: titles, artists and guests, album, numbering, original year,
+label, release type, sort names and MusicBrainz ids. Genre, cover art,
+comments and lyrics stay as they are. A second ID3v2 tag stacked behind the
+first is folded into it, and a save goes through a copy in the same folder
+that replaces the file only once it is complete.
+
+`scan` recognises a song whose file was renamed or moved (same length and
+artist) and keeps its history instead of logging it as gone.
 
 The catalog lives in the platform data dir (`~/.local/share/binyl/catalog.db`
 on Linux); set `BINYL_DB` to use another file.

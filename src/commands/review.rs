@@ -21,6 +21,14 @@ struct Item {
     release: Option<Release>,
 }
 
+const CHOICES: [&str; 5] = [
+    "Yes: use MusicBrainz names, numbers and year for these files",
+    "No: a different album, leave these files alone",
+    "Not sure: skip it for now",
+    "Open it on musicbrainz.org",
+    "Quit (decisions so far are saved)",
+];
+
 pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
     let mut client = Client::new(conn)?;
     let mut seen = HashSet::new();
@@ -38,16 +46,29 @@ pub fn run(conn: &Connection, query: &str, include_auto: bool) -> Result<()> {
         for item in &items {
             seen.insert(item.release_id);
             reviewed += 1;
-            crate::ui::clear_screen();
-            println!("[{reviewed}, {} more queued] score {:.2}\n", items.len() - 1, item.score);
-            show(conn, &mut client, item)?;
-            let choice = Select::new("", vec!["Accept", "Reject", "Skip", "Quit"]).prompt()?;
-            let status = match choice {
-                "Accept" => "accepted",
-                "Reject" => "rejected",
-                "Skip" => continue,
-                _ => return Ok(()),
+            let status = loop {
+                crate::ui::clear_screen();
+                println!(
+                    "Review {reviewed} ({} more queued) · match {:.0}%\n",
+                    items.len() - 1,
+                    item.score * 100.0
+                );
+                show(conn, &mut client, item)?;
+                let choice = Select::new("Is this the same album?", CHOICES.to_vec())
+                    .without_filtering()
+                    .prompt()?;
+                match choice {
+                    c if c == CHOICES[0] => break Some("accepted"),
+                    c if c == CHOICES[1] => break Some("rejected"),
+                    c if c == CHOICES[2] => break None,
+                    c if c == CHOICES[3] => {
+                        let url = format!("https://musicbrainz.org/release/{}", item.mbid);
+                        let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                    }
+                    _ => return Ok(()),
+                }
             };
+            let Some(status) = status else { continue };
             conn.execute(
                 "UPDATE matches SET status = ?2 WHERE release_id = ?1",
                 params![item.release_id, status],
@@ -105,7 +126,7 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
         .and_then(|g| g.first_release_date.as_deref())
         .and_then(|d| d.get(..4))
         .unwrap_or("?");
-    println!("local        {} - {}", item.artist, item.title);
+    println!("your files   {} - {}", item.artist, item.title);
     println!(
         "musicbrainz  {} - {} ({year}, {} {}, {} tracks)",
         release.artist(),
@@ -128,9 +149,11 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
     let by_remote: HashMap<(i64, i64), &Pair> =
         item.pairs.iter().map(|p| ((p.disc, p.position), p)).collect();
 
+    const WIDTH: usize = 39;
     let cell = |n: Option<i64>, title: &str, ms: i64| {
         format!("{:>2} {} {:>5}", n.map(|n| n.to_string()).unwrap_or_default(), fit(title, 30), duration(ms))
     };
+    println!("  {}     MUSICBRAINZ", fit("YOUR FILES", WIDTH));
     // With a handful of tracks from a big release, the unpaired rows are noise.
     let compact = (local.len() as i64) * 2 < release.track_count();
     for medium in &release.media {
@@ -140,11 +163,17 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
                 continue;
             }
             let right = cell(Some(track.position), &track.title, track.length.unwrap_or(0));
-            let left = paired
-                .and_then(|p| local.get(&p.track_id))
+            let mine = paired.and_then(|p| local.get(&p.track_id));
+            let left = mine
                 .map(|(n, t, ms)| cell(*n, t.as_deref().unwrap_or("?"), *ms))
-                .unwrap_or_else(|| " ".repeat(41));
-            println!("  {left}  │  {right}");
+                .unwrap_or_else(|| fit("   (you do not have this one)", WIDTH));
+            // "=" lengths agree, "~" they differ by more than a few seconds.
+            let mark = match (mine, track.length) {
+                (Some((_, _, ms)), Some(len)) if (ms - len).abs() > 3000 => "~",
+                (Some(_), _) => "=",
+                (None, _) => " ",
+            };
+            println!("  {left}  {mark}  {right}");
         }
     }
     if compact {
@@ -153,9 +182,9 @@ fn show(conn: &Connection, client: &mut Client, item: &Item) -> Result<()> {
     let paired: std::collections::HashSet<&str> = item.pairs.iter().map(|p| p.track_id.as_str()).collect();
     for (id, (n, t, ms)) in &local {
         if !paired.contains(id.as_str()) {
-            println!("  {}  │  (no match)", cell(*n, t.as_deref().unwrap_or("?"), *ms));
+            println!("  {}     (not on this release)", cell(*n, t.as_deref().unwrap_or("?"), *ms));
         }
     }
-    println!();
+    println!("\n  = same length   ~ length differs by more than 3 s\n");
     Ok(())
 }

@@ -2,6 +2,7 @@ mod commands;
 mod credits;
 mod db;
 mod tags;
+mod ui;
 
 use anyhow::Result;
 use clap::{Parser, Subcommand};
@@ -25,12 +26,29 @@ enum Command {
         /// Folder to walk
         path: PathBuf,
     },
+    /// List artists, or one artist's releases
+    List {
+        /// Artist name or part of it
+        artist: Option<String>,
+    },
+    /// Show one release with its tracks and files
+    Show {
+        #[arg(default_value = "")]
+        query: String,
+    },
 }
 
 fn main() -> Result<()> {
+    // Die quietly when piped into `head`, like every other Unix tool.
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let cli = Cli::parse();
     let mut conn = db::open(&db::default_path()?)?;
     match cli.command {
         Command::Scan { path } => commands::scan::run(&mut conn, &path),
+        Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
+        Command::Show { query } => commands::show::run(&conn, &query),
     }
 }

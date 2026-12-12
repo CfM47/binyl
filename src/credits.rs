@@ -13,13 +13,13 @@ pub struct Credit {
 
 /// Parse the artist tag, plus any "(feat. X)" hiding in the title.
 ///
-/// Main artists are only split on `;` and `/`: an ampersand is too often part
-/// of a band name ("Simon & Garfunkel") to break on. The featured list is
+/// Main artists are only split on `;`: an ampersand or a slash is too often
+/// part of a band name ("Simon & Garfunkel", "AC/DC") to break on. The featured list is
 /// split more freely, since "feat. A, B & C" is the common shape.
 pub fn parse(artist: &str, title: Option<&str>) -> Credit {
     let (main_part, feat_part) = split_feat(artist);
     let mut credit = Credit {
-        main: split(main_part, &[";", "/"]),
+        main: split(main_part, &[";"]),
         featured: feat_part.map(split_featured).unwrap_or_default(),
     };
     if let Some(feat) = title.and_then(title_feat) {
@@ -29,7 +29,32 @@ pub fn parse(artist: &str, title: Option<&str>) -> Credit {
             }
         }
     }
+    drop_featured_from_main(&mut credit);
     credit
+}
+
+/// Taggers often write "Main, Guest" in the artist field and "(feat. Guest)"
+/// in the title. A comma alone is not safe to split on ("Earth, Wind & Fire"),
+/// but once the guest is known to be featured it can be peeled off.
+fn drop_featured_from_main(credit: &mut Credit) {
+    let is_featured = |name: &str| credit.featured.iter().any(|f| f.eq_ignore_ascii_case(name));
+    let main = credit
+        .main
+        .iter()
+        .flat_map(|m| {
+            let pieces: Vec<&str> = m.split(',').map(str::trim).collect();
+            if pieces.len() > 1 && pieces[1..].iter().any(|p| is_featured(p)) {
+                pieces
+                    .into_iter()
+                    .filter(|p| !p.is_empty() && !is_featured(p))
+                    .map(str::to_string)
+                    .collect()
+            } else {
+                vec![m.clone()]
+            }
+        })
+        .collect();
+    credit.main = main;
 }
 
 fn split_feat(text: &str) -> (&str, Option<&str>) {
@@ -119,6 +144,24 @@ mod tests {
     fn no_duplicate_featured() {
         let c = parse("A ft. B", Some("Song [ft. B]"));
         assert_eq!(c.featured, names(&["B"]));
+    }
+
+    #[test]
+    fn guest_listed_in_artist_and_title() {
+        let c = parse("Måneskin, Vegas Jones", Some("Immortale (feat. Vegas Jones)"));
+        assert_eq!(c.main, names(&["Måneskin"]));
+        assert_eq!(c.featured, names(&["Vegas Jones"]));
+    }
+
+    #[test]
+    fn comma_band_name_kept() {
+        let c = parse("Earth, Wind & Fire", Some("September"));
+        assert_eq!(c.main, names(&["Earth, Wind & Fire"]));
+    }
+
+    #[test]
+    fn slash_in_band_name() {
+        assert_eq!(parse("AC/DC", None).main, names(&["AC/DC"]));
     }
 
     #[test]

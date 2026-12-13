@@ -418,7 +418,10 @@ fn compare(name: &str, local: &[LocalTrack], release: &Release, report: &mut Rep
         .filter(|r| !r.found)
         .map(|r| format!("#{} \"{}\"", num(r.disc, r.position), r.title))
         .collect();
+    // A lone song matched to its album is a song you keep on its own (it
+    // goes to Singles), not an album you are short of.
     if !missing.is_empty()
+        && local.len() > 1
         && let Some(folder) = local.first().map(|t| t.folder.as_str())
     {
         let list = if missing.len() <= 6 {

@@ -434,11 +434,45 @@ fn write_tags(path: &Path, wanted: &Wanted, dry_run: bool) -> Result<Diff> {
             diff = changes;
         }
     }
-    if !diff.is_empty() && !dry_run {
-        file.save_to_path(path, WriteOptions::default())
-            .context("could not save")?;
+    if !diff.is_empty()
+        && !dry_run
+        && let Err(e) = file.save_to_path(path, WriteOptions::default())
+    {
+        let e = anyhow::Error::new(e);
+        // lofty keeps the ID3v2 frames it read and writes them back, an
+        // impossible date ("1996-96-00") too, which it then refuses.
+        // Drop that date from the file and go again: the right year is
+        // part of what gets written.
+        if format!("{e:#}").contains("exceeds its limits") && drop_impossible_date(path)? {
+            drop(file);
+            return write_tags(path, wanted, dry_run);
+        }
+        return Err(e.context("could not save"));
     }
     Ok(diff)
+}
+
+/// Remove an ID3v2 recording date whose month or day cannot exist. Says
+/// whether there was one.
+fn drop_impossible_date(path: &Path) -> Result<bool> {
+    use lofty::mpeg::MpegFile;
+    use lofty::tag::{Accessor, TagExt};
+    let mut file = MpegFile::read_from(
+        &mut std::fs::File::open(path)?,
+        ParseOptions::new().parsing_mode(ParsingMode::Relaxed),
+    )?;
+    let Some(tag) = file.id3v2_mut() else {
+        return Ok(false);
+    };
+    let impossible = tag.date().is_some_and(|d| {
+        d.month.is_some_and(|m| !(1..=12).contains(&m))
+            || d.day.is_some_and(|n| !(1..=31).contains(&n))
+    });
+    if impossible {
+        tag.remove_date();
+        tag.save_to_path(path, WriteOptions::default())?;
+    }
+    Ok(impossible)
 }
 
 fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {

@@ -133,6 +133,14 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Write the catalog as text files to keep in git: songs.jsonl, albums.jsonl
+    Export {
+        /// Folder to write into, e.g. ~/binyl-ledger
+        dir: PathBuf,
+        /// Also commit the files, if the folder is a git repository
+        #[arg(long)]
+        commit: bool,
+    },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
         /// Releases whose artist or title contains this
@@ -192,6 +200,7 @@ fn main() -> Result<()> {
             root,
             dry_run,
         } => commands::sync::restore(conn, &db_path, &copy, &root, dry_run),
+        Command::Export { dir, commit } => commands::export::run(&conn, &dir, commit),
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

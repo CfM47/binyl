@@ -81,6 +81,15 @@ new computer, `binyl restore /run/media/you/Disk/Musica ~/Music/Musica` copies
 the music back, installs that catalog and moves its paths to the new folder;
 a `binyl scan` then confirms it, history included.
 
+## History in git
+
+`binyl export ~/binyl-ledger` writes the catalog as text: `songs.jsonl`, one
+song per line (owned and gone, with when it came and went), and
+`albums.jsonl`, one album per line with what MusicBrainz said. The order is
+always the same, so a diff reads as songs that came and went. With
+`--commit`, binyl commits the files when the folder is a git repository
+(`git init ~/binyl-ledger` once).
+
 The catalog lives in the platform data dir (`~/.local/share/binyl/catalog.db`
 on Linux); set `BINYL_DB` to use another file.
 

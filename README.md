@@ -83,16 +83,20 @@ a `binyl scan` then confirms it, history included.
 
 ## History in git
 
-`binyl export ~/binyl-ledger` writes the whole catalog (everything but the
-MusicBrainz cache) as one text file, `catalog.sql`: one row per line, always
-in the same order, home paths written with `~`. With `--commit`, binyl
-commits it when the folder is a git repository (`git init ~/binyl-ledger`
-once). Git keeps only the lines that changed, so each commit costs a few
-kilobytes even though the file is around 13 MB.
+`binyl export ~/binyl-ledger` writes what nothing else can give back as one
+small tab-separated file, `ledger.tsv` (about 700 KB for 7000 songs): the
+songs you have and had, when each came and went, the title and artist of
+the ones you no longer have, each album's MusicBrainz release and what was
+decided about it, and the copies on other disks. Tags, lengths and
+MusicBrainz' answers are left out: they come back from the files and from
+MusicBrainz. With `--commit`, binyl commits the file when the folder is a
+git repository (`git init ~/binyl-ledger` once).
 
 `binyl import ~/binyl-ledger` rebuilds the catalog from it, into an empty
-catalog, on any computer: exporting the rebuilt catalog gives the same file.
-Run `binyl scan` afterwards to check the files.
+catalog: it reads the ledger, scans the library folder it names (or
+`--library`), fetches each matched album's release by its id (one request a
+second, no searching or reviewing again) and applies them. Lost on the way:
+the per-song year, recording id and label of songs you no longer have.
 
 The catalog lives in the platform data dir (`~/.local/share/binyl/catalog.db`
 on Linux); set `BINYL_DB` to use another file.

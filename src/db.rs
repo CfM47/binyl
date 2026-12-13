@@ -165,8 +165,12 @@ pub fn release_id(
     use rusqlite::OptionalExtension;
     let existing: Option<i64> = conn
         .query_row(
-            "SELECT id FROM releases WHERE artist_id IS ?1 AND title = ?2",
-            rusqlite::params![artist_id, title],
+            // Two albums can share artist and title (a band's self-titled
+            // records): the release id in the tags tells them apart.
+            "SELECT id FROM releases WHERE artist_id IS ?1 AND title = ?2
+                AND (?3 IS NULL OR mbid IS NULL OR mbid = ?3)
+              ORDER BY mbid IS ?3 DESC, id LIMIT 1",
+            rusqlite::params![artist_id, title, fields.mbid],
             |r| r.get(0),
         )
         .optional()?;

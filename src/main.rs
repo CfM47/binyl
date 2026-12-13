@@ -133,7 +133,7 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Write the whole catalog as catalog.sql, a text file to keep in git
+    /// Write the catalog's history and decisions as ledger.tsv, to keep in git
     Export {
         /// Folder to write into, e.g. ~/binyl-ledger
         dir: PathBuf,
@@ -143,8 +143,11 @@ enum Command {
     },
     /// Rebuild the catalog from an export, into an empty catalog
     Import {
-        /// The export folder, or its catalog.sql
+        /// The export folder, or its ledger.tsv
         dir: PathBuf,
+        /// Library folder to read the songs from, if not where the ledger says
+        #[arg(long)]
+        library: Option<PathBuf>,
     },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
@@ -206,7 +209,9 @@ fn main() -> Result<()> {
             dry_run,
         } => commands::sync::restore(conn, &db_path, &copy, &root, dry_run),
         Command::Export { dir, commit } => commands::export::run(&conn, &dir, commit),
-        Command::Import { dir } => commands::export::import(&mut conn, &dir),
+        Command::Import { dir, library } => {
+            commands::export::import(&mut conn, &dir, library.as_deref())
+        }
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

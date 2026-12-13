@@ -1,6 +1,6 @@
 //! Studio albums you lack by artists whose albums you mostly have: what to
-//! look for, new releases included. Albums you had and let go are not
-//! suggested again.
+//! look for, new releases included. Albums you had and let go are listed
+//! too, marked: often they went for being badly ripped or low quality.
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -37,7 +37,6 @@ pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
         let mut studio: Vec<_> = albums
             .into_iter()
             .filter(|g| g.primary_type.as_deref() == Some("Album") && g.secondary_types.is_empty())
-            .filter(|g| !artist.gone.contains(&g.id) || artist.owned.contains(&g.id))
             .filter(|g| artist.owned.contains(&g.id) || !is_reissue(&g.title))
             .collect();
         studio.sort_by(|a, b| a.first_release_date.cmp(&b.first_release_date));
@@ -61,7 +60,9 @@ pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
         for g in missing {
             let date = g.first_release_date.clone().unwrap_or_default();
             let year = date.get(..4).unwrap_or("????");
-            let note = if !date.is_empty() && date > today {
+            let note = if artist.gone.contains(&g.id) {
+                " (you had it)"
+            } else if !date.is_empty() && date > today {
                 " (coming)"
             } else if year.parse::<i32>().is_ok_and(|y| y >= since) {
                 new += 1;

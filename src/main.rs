@@ -106,6 +106,9 @@ enum Command {
         /// Mark albums from this year on as new
         #[arg(long, default_value_t = 2022)]
         since: i32,
+        /// Albums you have mostly below this many kbps are listed to find again
+        #[arg(long, default_value_t = 128)]
+        low: i64,
     },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
@@ -154,7 +157,7 @@ fn main() -> Result<()> {
             only,
             dry_run,
         } => commands::organize::run(&conn, &root, &only, dry_run),
-        Command::Gaps { share, since } => commands::gaps::run(&conn, share, since),
+        Command::Gaps { share, since, low } => commands::gaps::run(&conn, share, since, low),
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

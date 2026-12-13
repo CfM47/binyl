@@ -55,7 +55,8 @@ folders are removed and the catalog follows every move.
 mostly have (60% by default, `--share`), new ones since 2022 marked
 (`--since`). Albums you had and let go are listed too, marked, and count
 as known towards the share, even those binyl never identified; each
-artist's list is asked of MusicBrainz again once a week.
+artist's list is asked of MusicBrainz again once a week. It ends with the
+albums you have mostly below 128 kbps (`--low`), to find again.
 
 `scan` recognises a song whose file was renamed or moved (same length and
 artist) and keeps its history instead of logging it as gone.

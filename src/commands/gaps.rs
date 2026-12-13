@@ -29,7 +29,7 @@ impl Artist {
     }
 }
 
-pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
+pub fn run(conn: &Connection, share: f64, since: i32, low: i64) -> Result<()> {
     let artists = artists(conn)?;
     eprintln!(
         "asking MusicBrainz for the albums of {} artist(s)…",
@@ -104,6 +104,56 @@ pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
     println!(
         "\n{lacking} album(s) to look for from {shown} artist(s), {new} of them since {since}."
     );
+    poor_quality(conn, low)
+}
+
+/// Albums you have, but mostly below `low` kbps: worth finding again.
+fn poor_quality(conn: &Connection, low: i64) -> Result<()> {
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(r.artist_credit, a.name, '?'), r.year, r.title,
+                MIN(f.bitrate_kbps), CAST(AVG(f.bitrate_kbps) AS INTEGER),
+                SUM(f.bitrate_kbps < ?1), COUNT(*)
+           FROM tracks t JOIN files f ON f.track_id = t.id
+           JOIN releases r ON r.id = t.release_id LEFT JOIN artists a ON a.id = r.artist_id
+          WHERE t.status = 'owned' AND f.bitrate_kbps IS NOT NULL
+          GROUP BY r.id
+         HAVING COUNT(*) > 1 AND SUM(f.bitrate_kbps < ?1) * 2 > COUNT(*)
+          ORDER BY AVG(f.bitrate_kbps), 1",
+    )?;
+    // Artist, year, title, lowest and average kbps, poor songs, songs.
+    type Row = (String, Option<i64>, String, i64, i64, i64, i64);
+    let rows: Vec<Row> = stmt
+        .query_map([low], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+                r.get(6)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    println!("\nTo find again, below {low} kbps:");
+    for (artist, year, title, min, avg, poor, all) in &rows {
+        let year = year.map(|y| y.to_string()).unwrap_or_else(|| "????".into());
+        let range = if min == avg {
+            format!("{avg} kbps")
+        } else {
+            format!("{min}-{avg} kbps")
+        };
+        let share = if poor == all {
+            String::new()
+        } else {
+            format!(", {poor} of {all} songs")
+        };
+        println!("  {artist} - {year} - {title}  ({range}{share})");
+    }
+    println!("{} album(s) in poor quality.", rows.len());
     Ok(())
 }
 

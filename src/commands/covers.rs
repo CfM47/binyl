@@ -373,10 +373,12 @@ fn fix(conn: &Connection, albums: &[Album], all: bool, force: bool, min_px: i64)
     bar.finish_and_clear();
 
     if !plan.is_empty() {
-        println!(
-            "{}",
-            ui::heading(format!("Better covers found ({}):", plan.len()))
-        );
+        let title = if force {
+            "Covers to put in"
+        } else {
+            "Better covers found"
+        };
+        println!("{}", ui::heading(format!("{title} ({}):", plan.len())));
         let lines: Vec<&str> = plan.iter().map(|(_, _, l)| l.as_str()).collect();
         ui::list(&lines);
     }
@@ -388,7 +390,11 @@ fn fix(conn: &Connection, albums: &[Album], all: bool, force: bool, min_px: i64)
         ui::list(&not_found);
     }
     if no_better > 0 {
-        println!("{no_better} album(s) already have a cover as big as the archive's.");
+        if force {
+            println!("{no_better} album(s) already have the archive's cover.");
+        } else {
+            println!("{no_better} album(s) already have a cover as big as the archive's.");
+        }
     }
     if plan.is_empty() {
         if !not_found.is_empty() {

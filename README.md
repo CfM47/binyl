@@ -1,127 +1,316 @@
-# binyl
+# 🎵 binyl
 
-Terminal music library. Completes and validates metadata, writes it back into
-the files so any player shows them right, keeps a history of every song you
-have owned, and replicates the library across plain folders.
+[![crates.io](https://img.shields.io/crates/v/binyl-music.svg)](https://crates.io/crates/binyl-music)
+[![license: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Work in progress.
+> 🦀 A **blazingly fast**, **memory safe** music library for your terminal, written in Rust.
+> Correct metadata, every song you ever owned, plain folders. Zero cloud. Zero lock-in. 🚀
 
-## Usage so far
+---
+
+## 🤔 Why binyl?
+
+You have a music folder that grew over the years. Rips from CDs, downloads,
+files copied from friends. It looks like this:
+
+- 🏷️ **Tags are a mess.** "Metallica", "metallica", "Metallica feat. ..."; albums
+  without years; track numbers missing; half the songs without cover art.
+- 📂 **Folders are a mess.** `New Folder (3)`, `Album [320kbps]`,
+  `desktop.ini`, playlists from 2009, singles mixed with albums.
+- 🕳️ **You forget what you had.** Delete a badly ripped album and it is gone
+  from memory too: nothing tells you to find it again.
+- 💾 **Backups drift.** The copy on the external disk is months old, or a
+  full re-copy of hundreds of gigabytes every time.
+- 🔍 **You miss new releases** from the bands you love most.
+
+Streaming apps solve this by renting you the music. **binyl** solves it for
+the music you *own*: it checks every album against
+[MusicBrainz](https://musicbrainz.org), writes correct tags into the files so
+**every player** shows them right, files everything into tidy folders, keeps a
+ledger of every song you have ever had, and keeps copies on other disks in
+sync. Your library stays **plain files in plain folders** ✨: no database
+you can't leave, no proprietary format.
+
+## ✨ Features
+
+- ⚡ **Blazingly fast** rescans: only new or changed files are read again,
+  so checking thousands of songs takes seconds.
+- 🧠 **Smart matching** against MusicBrainz: every edition of an album is
+  scored against your files by title, length and position. Good matches are
+  taken automatically, doubtful ones wait for you.
+- 🏷️ **Correct tags**, written safely: titles, artists and guests, numbering,
+  original year, label, type, sort names, MusicBrainz ids and front covers.
+  Your genres, comments and lyrics are left alone.
+- 📂 **Tidy folders**: `Artist/Artist - Year - Album/01 Title.mp3`, singles
+  apart, compilations apart.
+- 📜 **Full history**: every song you have and had, when it came and when it
+  went, survives renames and moves.
+- 🔁 **One-way sync** to any number of disks: only changes are copied, moves
+  are moves, nothing is ever deleted outright.
+- 🎯 **Gaps finder**: the studio albums you lack from the artists you
+  mostly have, new releases flagged.
+- 🗃️ **A git-friendly ledger**: the catalog boiled down to a small text file
+  you can version, and rebuild everything from.
+- 🛡️ **Memory safe and careful**: every command that changes something shows
+  the plan and asks first; saves go through a temporary copy; removed files
+  go to a bin you can take them back from.
+- 🎨 **Pleasant output**: progress bars with time left, colours with meaning,
+  and a `Next:` hint telling you what to run after.
+
+## 📦 Install
 
 ```sh
-binyl scan ~/Music        # catalog in place; reads tags, never writes
-binyl list                # artists
-binyl list metallica      # one artist's releases
-binyl show "master of"    # a release with its tracks, bitrate and guests
-binyl stats               # size, quality, missing metadata, problems
-binyl match               # find every release on MusicBrainz (resumable)
-binyl review              # accept or reject the uncertain matches
-binyl issues -o list.md   # checklist of what to tidy by hand, by folder
-binyl apply --dry-run     # take the matches into the catalog (files untouched)
-binyl write "fever" --dry-run   # what each file's tags would become
-binyl write "fever"       # write them
-binyl organize ~/Music/Musica --dry-run   # every move, before making it
-binyl sync /run/media/you/Disk/Music   # make or update a copy; `binyl sync` updates all connected
+cargo install binyl-music
 ```
 
-Once the folders are set, most commands need no paths, and one command does
-the whole round after adding or changing music:
+This installs the `binyl` command. You need Rust 1.88 or newer. 🦀
+
+binyl reads tags with [lofty](https://crates.io/crates/lofty) and falls back
+to `ffprobe` (from [FFmpeg](https://ffmpeg.org)) for files lofty refuses, so
+have `ffprobe` on your `PATH`.
+
+## 🚀 Quick start
+
+Tell binyl where your music lives, once:
 
 ```sh
 binyl config library ~/Music
-binyl config ledger ~/binyl-ledger
-binyl update     # scan, match, review, apply, write, organize, export, sync
 ```
 
-Commands that change files or the catalog show what they will do and ask
-first; `--yes` goes ahead without asking, `--dry-run` only shows. Lists are
-cut to the first lines; `-v` shows them whole. Progress bars with the time
-left appear only in a terminal, and colours follow `NO_COLOR`.
+From then on most commands need no paths. 🎉
 
-`match` looks up the album (release group) and scores every edition of it
-against your files by title, length and position: two requests per release.
-MusicBrainz allows one request a second, so a first pass over a large library
-takes a while; it is resumable, keeps everything it fetches in the catalog,
-and `review` can run alongside it, picking up new matches as they land.
-Matches scoring 0.90 or more are taken automatically. When the search
-cannot find an album, name it: `binyl match "S & M" --release <MusicBrainz
-release or album page>` takes it as accepted, its best-fitting edition when
-given an album.
+---
 
-`write` only touches releases taken in with `apply`, and only the fields
-binyl owns: titles, artists and guests, album, numbering, original year,
-label, release type, sort names and MusicBrainz ids. Genre, comments,
-lyrics and existing cover art stay as they are. A song without cover art
-gets its album's front: from another song of the album, else the Cover Art
-Archive, else a front-cover image in its folder. A second ID3v2 tag stacked behind the
-first is folded into it, and a save goes through a copy in the same folder
-that replaces the file only once it is complete.
+## 🗺️ Workflows
 
-`organize` files identified songs as `Artist/Artist - Year - Album/NN Title`
-(`1-01`, `2-01` on several discs), singles and lone songs as
-`Artist/Singles/Title`, and compilations as `Varios/Year - Album`. Folders
-end up with songs only: images, playlists, `desktop.ini` and the like go to
-`bin/<date>` beside the catalog, where they can be taken back from. A folder
-keeps its images while a song in it lacks a cover (run `write` first), and
-songs MusicBrainz does not know go under `Uncatalogued/Artist/Artist - Year -
-Album/` (singles in `Uncatalogued/Artist/Singles/`, songs without tags under
-their old folder's name), keeping their file names and every file beside
-them: nothing there goes to the bin. Emptied
-folders are removed and the catalog follows every move.
+### 1️⃣ Catalog your existing library
 
-`gaps` lists the studio albums you lack by artists whose studio albums you
-mostly have (60% by default, `--share`), new ones since 2022 marked
-(`--since`). Albums you had and let go are listed too, marked, and count
-as known towards the share, even those binyl never identified; each
-artist's list is asked of MusicBrainz again once a week. It ends with the
-albums you have mostly below 128 kbps (`--low`), to find again.
+**Why?** 🤷 Before binyl can fix anything, it needs to know what you have and
+what each album *really* is. This first round is the big one: binyl reads
+every file, looks every album up on MusicBrainz, and with your OK fixes tags
+and folders. It is resumable, so stop and continue whenever you like.
+
+```sh
+binyl scan            # 📖 read every file; tags are read, never written
+binyl stats           # 📊 totals, formats, quality, what metadata is missing
+binyl match           # 🔍 look every album up on MusicBrainz
+binyl review          # 🧑‍⚖️ accept or reject the matches binyl was unsure of
+binyl apply           # ✅ take the matches into the catalog (files untouched)
+binyl write           # 🏷️ write the corrected tags (and covers) into the files
+binyl organize        # 📂 move everything into its folder
+```
+
+A few things worth knowing:
+
+- ⏳ MusicBrainz allows **one request a second**, and binyl respects that.
+  A first `match` over thousands of albums takes a while. The progress bar
+  tells you how long; `review` can run in another terminal meanwhile.
+- 🎯 Matches scoring 0.90 or more are taken automatically. When the search
+  can't find an album (odd title, wrong tags), name it yourself:
+  `binyl match "S & M" --release https://musicbrainz.org/release/...`
+- 👀 `write` and `organize` show every change and ask before making it. Add
+  `--dry-run` to only look, or `--yes` to skip the question.
+- 🧾 `binyl issues -o todo.md` writes a checklist of what still needs your
+  hands: songs cut short, missing tracks, mixed-up folders.
+- 🗂️ Songs MusicBrainz doesn't know go to `Uncatalogued/`, together with
+  everything beside them (covers, tabs, notes). Nothing there is binned.
+
+### 2️⃣ Add new music
+
+**Why?** 🆕 New albums arrive with whatever tags and folder names they came
+with. One command takes them through the whole round, so the library stays
+as clean as the day you organized it.
+
+Drop the new files anywhere inside your library folder, then:
+
+```sh
+binyl update
+```
+
+`update` runs every step in order (scan, match, review, apply, write,
+organize, export and sync), asking before each one that changes something.
+⚡ Only new and changed files are read, so it is quick.
+
+### 3️⃣ Add a new place to sync
+
+**Why?** 💾 One copy is no copy. A disk dies, a laptop gets stolen. binyl
+keeps any number of copies on other disks, one way (your library is the
+original), copying only what changed.
+
+Plug the disk in and point binyl at a folder on it:
+
+```sh
+binyl sync /media/you/Backup/Music --dry-run   # 👀 what would be copied
+binyl sync /media/you/Backup/Music             # 🔁 make the copy
+```
+
+binyl remembers the disk by an id it leaves on it (`.binyl/mirror.json`), so
+it is found again wherever it mounts. Afterwards, to update **every**
+connected copy at once:
+
+```sh
+binyl sync      # or just `binyl update`
+binyl stats     # 📊 the "copies" section says how far behind each one is
+```
+
+- 🚚 Renamed and moved files are moved on the copy, not copied again.
+- 🗑️ Files gone from the library go to the copy's `.binyl/bin/<date>/`.
+- 🧩 Copies go through a partial file renamed into place: an interrupted sync
+  never leaves half a song behind.
+- ⚠️ Names that differ only in case are reported, since a
+  Windows-formatted disk can hold only one of them.
+
+### 4️⃣ Find what to look for
+
+**Why?** 🎯 You have nearly every album of your favourite bands, but you
+stopped following them a while ago. Which albums are you missing? Which came
+out since? And which of yours sound so bad they are worth finding again?
+
+```sh
+binyl gaps
+```
+
+It lists the studio albums you lack by every artist whose studio albums you
+mostly have, marking the **new** ones, the ones **coming** soon and the ones
+you **had** and let go. It ends with the albums you own in poor quality.
+
+```sh
+binyl gaps --share 0.8      # only artists you have 80% of
+binyl gaps --since 2020     # flag albums from 2020 on as new
+binyl gaps --low 192        # poor quality means mostly below 192 kbps
+```
+
+### 5️⃣ Move the library to another folder
+
+**Why?** 📦 New disk, bigger partition, a different folder layout. Moving
+the files is easy; keeping their history is the point. Without telling binyl,
+every song would look deleted and added again.
+
+Move the folder however you like, then point binyl at the new place:
+
+```sh
+mv ~/Music /data/Music
+binyl relocate ~/Music /data/Music --dry-run   # 🔎 checks the songs are really there
+binyl relocate ~/Music /data/Music
+binyl scan                                     # ✅ should say 0 added, 0 gone
+```
+
+`relocate` updates songs, album folders, copies and your configured library
+in one go. 🪄
+
+### 6️⃣ Export your data and recover it
+
+**Why?** 🛟 Your files are backed up on other disks, but the *catalog* is
+where the work lives: which album is which, what you decided in review, and
+the history of every song you ever had. binyl keeps it recoverable two ways.
+
+**📜 The ledger, versioned in git.** `export` boils the catalog down to what
+nothing else can give back: songs you have and had (with dates), each album's
+MusicBrainz id and your decisions, and your copies. Everything else comes
+back from the files and from MusicBrainz. It is one small tab-separated file
+(about 700 KB for 7,000 songs), and git keeps only the lines that change.
+
+```sh
+git init ~/binyl-ledger
+binyl config ledger ~/binyl-ledger
+binyl export --commit          # 📝 `binyl update` does this for you
+git -C ~/binyl-ledger log -p   # 🕰️ which songs came and went, and when
+```
+
+Push it to a private remote and the history survives anything. ☁️
+
+**♻️ Recover on a new computer.** Pick whichever backup you have:
+
+```sh
+# 💾 From a copy made with `binyl sync`: music and catalog come back together.
+binyl restore /media/you/Backup/Music ~/Music
+binyl scan ~/Music
+
+# 📜 From the ledger: the catalog is rebuilt over the music you already have.
+git clone <your remote> ~/binyl-ledger
+binyl import ~/binyl-ledger --library ~/Music
+```
+
+`import` reads the ledger, scans the library, fetches each album from
+MusicBrainz **by its id** (no searching, no review again) and applies it.
+Both refuse to overwrite a catalog that already has songs in it. 🔒
+
+---
+
+## 🔧 How it works
+
+<details>
+<summary>🏷️ What <code>write</code> touches</summary>
+
+Only releases taken in with `apply`, and only the fields binyl owns: titles,
+artists and guests, album, numbering, original year, label, release type,
+sort names and MusicBrainz ids. Genre, comments, lyrics and existing cover
+art stay as they are. A song without cover art gets its album's front cover:
+from another song of the album, else the Cover Art Archive, else a
+front-cover image in its folder. A second ID3v2 tag stacked behind the first
+is folded into it. Every save goes through a copy in the same folder that
+replaces the file only once it is complete.
+</details>
+
+<details>
+<summary>📂 How <code>organize</code> names things</summary>
+
+```
+Artist/Artist - Year - Album/01 Title.ext     albums (1-01, 2-01 on several discs)
+Artist/Singles/Title.ext                      singles and lone songs
+Varios/Year - Album/01 Title.ext              various-artist compilations
+Uncatalogued/Artist/Artist - Year - Album/    not on MusicBrainz, names kept
+```
+
+Folders end up with songs only: covers belong inside the songs (`write` puts
+them there), so images, playlists, `desktop.ini` and the like go to binyl's
+bin beside the catalog, where you can take them back from. A folder keeps
+its images while a song in it still lacks a cover. Emptied folders are
+removed and the catalog follows every move.
+</details>
+
+<details>
+<summary>📜 How history survives</summary>
 
 `scan` recognises a song whose file was renamed or moved (same length and
-artist) and keeps its history instead of logging it as gone.
+artist) and keeps its history instead of logging it as gone. A song whose
+file disappears is marked gone with the date, never forgotten.
+</details>
 
-## Copies on other disks
+## 📚 Commands
 
-`sync` keeps a copy of the library folder on another disk, one way: the
-library is the original. New and changed files are copied (through a partial
-file renamed into place), renamed and moved files are moved on the copy
-instead of copied again, and files gone from the library go to the copy's
-`.binyl/bin/<date>`. Each copy gets an id in `.binyl/mirror.json`, so any
-number of disks can be kept, wherever they mount; `stats` says how far behind
-each one is. Names that differ only in case are reported, since a
-Windows-formatted disk holds only one of them.
+| Command | What it does |
+|---|---|
+| `update` | 🔄 Every step after adding or changing music, asking before each change |
+| `config` | ⚙️ Show or set the library and ledger folders |
+| `scan` | 📖 Catalog the library in place; reads tags, never writes |
+| `list`, `show` | 👀 Browse artists, releases, tracks and files |
+| `stats` | 📊 Totals, quality, missing metadata, state of each copy |
+| `match` | 🔍 Look albums up on MusicBrainz |
+| `review` | 🧑‍⚖️ Accept or reject the uncertain matches |
+| `unmatch` | ↩️ Forget some matches, to match them again |
+| `apply` | ✅ Take matches into the catalog |
+| `write` | 🏷️ Write tags and covers into the files |
+| `organize` | 📂 Move songs into their folders |
+| `issues` | 🧾 Checklist of what to tidy by hand |
+| `gaps` | 🎯 Albums to look for, and the ones to find in better quality |
+| `sync` | 🔁 Bring copies on other disks up to date |
+| `restore` | 💾 Rebuild library and catalog from a copy |
+| `relocate` | 📦 Point the catalog at the library's new folder |
+| `export`, `import` | 📜 Write the ledger, rebuild the catalog from it |
 
-Every sync also leaves a snapshot of the catalog in `.binyl/catalog.db`. On a
-new computer, `binyl restore /run/media/you/Disk/Musica ~/Music/Musica` copies
-the music back, installs that catalog and moves its paths to the new folder;
-a `binyl scan` then confirms it, history included.
+Global flags: `-y/--yes` goes ahead without asking, `-v/--verbose` shows lists
+whole. Colours follow `NO_COLOR`; progress bars only appear in a terminal.
 
-## Moving the library
+## 🗄️ Where things live
 
-Move the folder as you like (`mv`, a file manager, another disk), then
-`binyl relocate ~/Music/Musica /new/place/Musica` points the catalog there:
-songs, album folders and copies keep their history. It first checks the
-songs are really at the new place (`--dry-run` only checks). A `binyl scan`
-of the new folder then confirms it.
+| What | Where (Linux) | Override |
+|---|---|---|
+| Catalog (SQLite) | `~/.local/share/binyl/catalog.db` | `BINYL_DB` |
+| Settings | `~/.config/binyl/config.toml` | `BINYL_CONFIG` |
+| Bin for removed files | `~/.local/share/binyl/bin/<date>/` | follows `BINYL_DB` |
+| Cover cache | `~/.cache/binyl/covers/` | |
 
-## History in git
+## 📄 License
 
-`binyl export ~/binyl-ledger` writes what nothing else can give back as one
-small tab-separated file, `ledger.tsv` (about 700 KB for 7000 songs): the
-songs you have and had, when each came and went, the title and artist of
-the ones you no longer have, each album's MusicBrainz release and what was
-decided about it, and the copies on other disks. Tags, lengths and
-MusicBrainz' answers are left out: they come back from the files and from
-MusicBrainz. With `--commit`, binyl commits the file when the folder is a
-git repository (`git init ~/binyl-ledger` once).
-
-`binyl import ~/binyl-ledger` rebuilds the catalog from it, into an empty
-catalog: it reads the ledger, scans the library folder it names (or
-`--library`), fetches each matched album's release by its id (one request a
-second, no searching or reviewing again) and applies them. Lost on the way:
-the per-song year, recording id and label of songs you no longer have.
-
-The catalog lives in the platform data dir (`~/.local/share/binyl/catalog.db`
-on Linux); set `BINYL_DB` to use another file.
-
-Tags that `lofty` refuses to parse (an empty `TIPL` frame is common) are read
-with `ffprobe` instead, so it should be on your `PATH`.
+MIT. Made with 🦀 and 🎸.

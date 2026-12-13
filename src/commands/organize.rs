@@ -5,9 +5,12 @@
 //!   Varios/Year - Album/NN Title.ext              various-artist compilations
 //!
 //! Names come from the catalog, so run `apply` first. Releases binyl could
-//! not identify stay where they are. Covers and other files of a folder go
-//! along when all its songs go to the same place. The catalog follows every
-//! move, so the history is kept.
+//! not identify stay where they are. Folders end up holding songs only:
+//! covers belong inside the songs (`binyl write` puts them there), so
+//! images, playlists, desktop.ini and the like go to binyl's bin, from
+//! where they can be taken back. A folder that still has songs binyl could
+//! not identify is left as it is. The catalog follows every move, so the
+//! history is kept.
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
@@ -15,7 +18,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::commands::write::with_featured;
-use crate::tags;
+use crate::{covers, tags};
 
 struct Song {
     track_id: String,
@@ -36,8 +39,8 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
     let root = root
         .canonicalize()
         .with_context(|| format!("no folder {}", root.display()))?;
-    let (songs, mut left) = plan(conn, &root, only)?;
-    let extras = companions(&songs)?;
+    let (songs, mut left, managed) = plan(conn, &root, only)?;
+    let sweep = sweep(&root, &songs, &managed, only.trim().is_empty())?;
 
     // Grouped by destination, so a folder reads as one album.
     let mut by_folder: BTreeMap<PathBuf, Vec<(&Path, &Path)>> = BTreeMap::new();
@@ -46,12 +49,6 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
             .entry(s.to.parent().unwrap_or(&root).to_path_buf())
             .or_default()
             .push((&s.from, &s.to));
-    }
-    for (from, to) in &extras {
-        by_folder
-            .entry(to.parent().unwrap_or(&root).to_path_buf())
-            .or_default()
-            .push((from, to));
     }
     let home = |p: &Path| {
         p.strip_prefix(root.parent().unwrap_or(&root))
@@ -67,6 +64,25 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default();
             println!("  {name:<50} ← {}", home(from));
+        }
+    }
+    if !sweep.bin.is_empty() {
+        println!("\nOther files, to the bin:");
+        let mut by_dir: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
+        for f in &sweep.bin {
+            by_dir
+                .entry(f.parent().unwrap_or(&root))
+                .or_default()
+                .push(f.file_name().unwrap_or_default().to_string_lossy().into());
+        }
+        for (dir, names) in by_dir {
+            let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+            let more = if names.len() > 4 {
+                format!(" … +{}", names.len() - 4)
+            } else {
+                String::new()
+            };
+            println!("  {}: {shown}{more}", home(dir));
         }
     }
 
@@ -90,12 +106,18 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
                     .push((s.from.clone(), PathBuf::from(format!("{e:#}")))),
             }
         }
-        for (from, to) in &extras {
-            if move_file(from, to).is_ok()
-                && let Some(dir) = from.parent()
+        let bin = bin_folder()?;
+        let top = root.parent().unwrap_or(&root);
+        for file in &sweep.bin {
+            let to = bin.join(file.strip_prefix(top).unwrap_or(file));
+            if move_file(file, &to).is_ok()
+                && let Some(dir) = file.parent()
             {
                 touched_dirs.insert(dir.to_path_buf());
             }
+        }
+        if !sweep.bin.is_empty() {
+            println!("\nOther files are in {}", bin.display());
         }
         conn.execute(
             "UPDATE releases SET folder = (
@@ -106,11 +128,12 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
                             WHERE t.release_id = releases.id AND t.status = 'owned')",
             [],
         )?;
-        for dir in &touched_dirs {
+        // Deepest first, so a folder whose subfolders go empties too.
+        let mut dirs: Vec<&PathBuf> = touched_dirs.iter().collect();
+        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+        for dir in dirs {
             remove_empty(dir, &root);
         }
-        // Covers that could not follow (the new folder already had one by
-        // that name) keep their old folder alive: point them out.
         let mut leftovers: Vec<&PathBuf> = touched_dirs
             .iter()
             .filter(|d| d.is_dir() && !has_audio(d))
@@ -127,12 +150,23 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
     println!();
     if dry_run {
         println!(
-            "{} song(s) and {} other file(s) would move. Nothing moved (--dry-run).",
+            "{} song(s) would move and {} other file(s) go to the bin. Nothing moved (--dry-run).",
             songs.len(),
-            extras.len()
+            sweep.bin.len()
         );
     } else {
-        println!("{moved} song(s) and their folders' other files moved.");
+        println!(
+            "{moved} song(s) moved, {} other file(s) to the bin.",
+            sweep.bin.len()
+        );
+    }
+    if !sweep.need_covers.is_empty() {
+        println!(
+            "{} folder(s) keep their images: some songs in them have no cover yet. \
+             Run `binyl write` first, e.g. {}",
+            sweep.need_covers.len(),
+            home(&sweep.need_covers[0])
+        );
     }
     println!(
         "{} already in place, {} in releases not identified (left where they are).",
@@ -150,7 +184,13 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
     Ok(())
 }
 
-fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)> {
+/// Songs to move, why the rest stay, and every song organize looks after
+/// (moving or already in place), keyed by its current path.
+fn plan(
+    conn: &Connection,
+    root: &Path,
+    only: &str,
+) -> Result<(Vec<Song>, Left, HashMap<PathBuf, bool>)> {
     let mut stmt = conn.prepare(
         "SELECT t.id, f.path, t.title, t.disc_no, t.track_no, r.id, r.title, r.year,
                 r.disc_total, r.release_type, COALESCE(ra.mbid, ra.name), r.group_mbid,
@@ -159,7 +199,8 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
                 (SELECT group_concat(name, ' & ') FROM (
                    SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                     WHERE ta.track_id = t.id AND ta.role = 'featured' ORDER BY ta.position)),
-                (SELECT COUNT(*) FROM tracks o WHERE o.release_id = t.release_id AND o.status = 'owned')
+                (SELECT COUNT(*) FROM tracks o WHERE o.release_id = t.release_id AND o.status = 'owned'),
+                f.has_embedded_cover
            FROM tracks t
            JOIN files f ON f.track_id = t.id
            LEFT JOIN releases r ON r.id = t.release_id
@@ -183,6 +224,7 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
         Option<String>,
         Option<String>,
         i64,
+        bool,
     );
     let rows: Vec<Row> = stmt
         .query_map([], |r| {
@@ -202,6 +244,7 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
                 r.get(12)?,
                 r.get(13)?,
                 r.get(14)?,
+                r.get(15)?,
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -213,6 +256,7 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
     let mut left = Left::default();
     let mut songs = Vec::new();
     let mut taken: HashMap<PathBuf, PathBuf> = HashMap::new();
+    let mut managed = HashMap::new();
     for (
         track_id,
         path,
@@ -229,6 +273,7 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
         artist,
         featured,
         owned_here,
+        has_cover,
     ) in rows
     {
         let from = PathBuf::from(&path);
@@ -291,6 +336,7 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
                 continue;
             }
         }
+        managed.insert(from.clone(), has_cover);
         if to == from {
             left.in_place += 1;
             continue;
@@ -310,7 +356,97 @@ fn plan(conn: &Connection, root: &Path, only: &str) -> Result<(Vec<Song>, Left)>
         taken.insert(to.clone(), from.clone());
         songs.push(Song { track_id, from, to });
     }
-    Ok((songs, left))
+    Ok((songs, left, managed))
+}
+
+struct Sweep {
+    /// Files that are not songs, in folders left with only songs binyl
+    /// looks after.
+    bin: Vec<PathBuf>,
+    /// Folders whose images wait: a song in them has no cover of its own.
+    need_covers: Vec<PathBuf>,
+}
+
+/// Which non-song files to clear: in the folders songs leave or arrive in,
+/// and, unless the run is narrowed with --only, every folder of the library.
+/// A folder holding a song binyl does not look after keeps everything.
+fn sweep(
+    root: &Path,
+    songs: &[Song],
+    managed: &HashMap<PathBuf, bool>,
+    whole: bool,
+) -> Result<Sweep> {
+    let top = root.parent().unwrap_or(root);
+    let mut dirs: HashSet<PathBuf> = HashSet::new();
+    let add_tree = |dir: &Path, dirs: &mut HashSet<PathBuf>| {
+        // "Para Clasificar" itself: only its own files, not its albums.
+        if dir.parent() == Some(top) && dir != root {
+            dirs.insert(dir.to_path_buf());
+            return;
+        }
+        for e in walkdir::WalkDir::new(dir)
+            .into_iter()
+            .filter_map(|e| e.ok())
+        {
+            if e.file_type().is_dir() {
+                dirs.insert(e.into_path());
+            }
+        }
+    };
+    if whole {
+        add_tree(root, &mut dirs);
+    }
+    for s in songs {
+        for dir in [s.from.parent(), s.to.parent()].into_iter().flatten() {
+            if dir.is_dir() {
+                add_tree(dir, &mut dirs);
+            }
+        }
+    }
+    let mut dirs: Vec<PathBuf> = dirs.into_iter().collect();
+    dirs.sort();
+    let mut out = Sweep {
+        bin: Vec::new(),
+        need_covers: Vec::new(),
+    };
+    for dir in dirs {
+        let mut others = Vec::new();
+        let (mut foreign, mut coverless) = (false, false);
+        for entry in std::fs::read_dir(&dir)?.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                continue;
+            }
+            if tags::is_audio(&path) {
+                match managed.get(&path) {
+                    Some(has_cover) => coverless |= !has_cover,
+                    None => foreign = true,
+                }
+            } else {
+                others.push(path);
+            }
+        }
+        if foreign || others.is_empty() {
+            continue;
+        }
+        if coverless && others.iter().any(|p| covers::is_image(p)) {
+            out.need_covers.push(dir);
+            continue;
+        }
+        out.bin.extend(others);
+    }
+    out.bin.sort();
+    Ok(out)
+}
+
+/// A fresh folder in binyl's bin, beside the catalog, for this run's files.
+fn bin_folder() -> Result<PathBuf> {
+    let db = crate::db::default_path()?;
+    Ok(db
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join("bin")
+        .join(chrono::Local::now().format("%Y-%m-%d %H%M%S").to_string()))
 }
 
 /// One folder per artist, however their name is spelled on each release:
@@ -367,53 +503,6 @@ fn safe(name: &str) -> String {
     }
 }
 
-/// Covers, cue sheets and the like follow their folder when every song in
-/// it goes to one same new folder; otherwise they stay.
-fn companions(songs: &[Song]) -> Result<Vec<(PathBuf, PathBuf)>> {
-    let mut targets: HashMap<&Path, HashSet<&Path>> = HashMap::new();
-    let mut moving: HashSet<&Path> = HashSet::new();
-    for s in songs {
-        if let (Some(from), Some(to)) = (s.from.parent(), s.to.parent()) {
-            targets.entry(from).or_default().insert(to);
-            moving.insert(&s.from);
-        }
-    }
-    let mut out = Vec::new();
-    for (dir, to) in targets {
-        if to.len() != 1 {
-            continue;
-        }
-        let to = to.into_iter().next().unwrap_or(dir);
-        let mut others = Vec::new();
-        let mut audio_left = false;
-        for entry in std::fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.is_dir() {
-                continue;
-            }
-            if tags::is_audio(&path) {
-                audio_left |= !moving.contains(path.as_path());
-            } else {
-                others.push(path);
-            }
-        }
-        // Singles share a folder; one song's cover would claim it for all.
-        if audio_left || to == dir || to.ends_with("Singles") {
-            continue;
-        }
-        for path in others {
-            if let Some(name) = path.file_name() {
-                let dest = to.join(name);
-                if !dest.exists() {
-                    out.push((path, dest));
-                }
-            }
-        }
-    }
-    out.sort();
-    Ok(out)
-}
-
 fn has_audio(dir: &Path) -> bool {
     walkdir::WalkDir::new(dir)
         .into_iter()
@@ -428,7 +517,12 @@ fn move_file(from: &Path, to: &Path) -> Result<()> {
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::rename(from, to).context("could not move")
+    if std::fs::rename(from, to).is_err() {
+        // Another disk: copy, then remove.
+        std::fs::copy(from, to).context("could not move")?;
+        std::fs::remove_file(from).context("could not move")?;
+    }
+    Ok(())
 }
 
 /// Remove folders left empty, upwards, never the library root nor the

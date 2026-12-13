@@ -32,16 +32,21 @@ Matches scoring 0.90 or more are taken automatically.
 
 `write` only touches releases taken in with `apply`, and only the fields
 binyl owns: titles, artists and guests, album, numbering, original year,
-label, release type, sort names and MusicBrainz ids. Genre, cover art,
-comments and lyrics stay as they are. A second ID3v2 tag stacked behind the
+label, release type, sort names and MusicBrainz ids. Genre, comments,
+lyrics and existing cover art stay as they are. A song without cover art
+gets its album's front: from another song of the album, else the Cover Art
+Archive, else a front-cover image in its folder. A second ID3v2 tag stacked behind the
 first is folded into it, and a save goes through a copy in the same folder
 that replaces the file only once it is complete.
 
 `organize` files identified songs as `Artist/Artist - Year - Album/NN Title`
 (`1-01`, `2-01` on several discs), singles and lone songs as
-`Artist/Singles/Title`, and compilations as `Varios/Year - Album`. Covers
-follow their folder, emptied folders are removed, and the catalog follows
-every move. Releases binyl could not identify stay where they are.
+`Artist/Singles/Title`, and compilations as `Varios/Year - Album`. Folders
+end up with songs only: images, playlists, `desktop.ini` and the like go to
+`bin/<date>` beside the catalog, where they can be taken back from. A folder
+keeps its images while a song in it lacks a cover (run `write` first), and
+a folder with songs binyl could not identify is left as it is. Emptied
+folders are removed and the catalog follows every move.
 
 `scan` recognises a song whose file was renamed or moved (same length and
 artist) and keeps its history instead of logging it as gone.

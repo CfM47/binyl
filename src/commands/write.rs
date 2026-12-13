@@ -62,7 +62,11 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
     // Files of one folder share their album fields: show those once, then
     // only what differs per song.
     let mut by_folder: Vec<(String, Vec<(String, Diff)>)> = Vec::new();
-    for target in &targets {
+    for (i, target) in targets.iter().enumerate() {
+        // Every save rewrites a whole file: thousands take minutes.
+        if i % 25 == 0 {
+            eprint!("\rwriting {i}/{}", targets.len());
+        }
         let path = Path::new(&target.path);
         let parent = path
             .parent()
@@ -92,6 +96,7 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
             _ => by_folder.push((parent, vec![(name, diff)])),
         }
     }
+    eprintln!("\rwriting {0}/{0}", targets.len());
     for (folder, files) in &by_folder {
         println!("\n{folder}");
         // A change made the same way to every file is said once.

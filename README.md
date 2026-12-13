@@ -85,7 +85,7 @@ From then on most commands need no paths. 🎉
 
 ### 1️⃣ Catalog your existing library
 
-**Why?** 🤷 Before binyl can fix anything, it needs to know what you have and
+Before binyl can fix anything, it needs to know what you have and
 what each album *really* is. This first round is the big one: binyl reads
 every file, looks every album up on MusicBrainz, and with your OK fixes tags
 and folders. It is resumable, so stop and continue whenever you like.
@@ -117,7 +117,7 @@ A few things worth knowing:
 
 ### 2️⃣ Add new music
 
-**Why?** 🆕 New albums arrive with whatever tags and folder names they came
+New albums arrive with whatever tags and folder names they came
 with. One command takes them through the whole round, so the library stays
 as clean as the day you organized it.
 
@@ -133,7 +133,7 @@ organize, export and sync), asking before each one that changes something.
 
 ### 3️⃣ Add a new place to sync
 
-**Why?** 💾 One copy is no copy. A disk dies, a laptop gets stolen. binyl
+One copy is no copy. A disk dies, a laptop gets stolen. binyl
 keeps any number of copies on other disks, one way (your library is the
 original), copying only what changed.
 
@@ -162,7 +162,7 @@ binyl stats     # 📊 the "copies" section says how far behind each one is
 
 ### 4️⃣ Find what to look for
 
-**Why?** 🎯 You have nearly every album of your favourite bands, but you
+You have nearly every album of your favourite bands, but you
 stopped following them a while ago. Which albums are you missing? Which came
 out since? And which of yours sound so bad they are worth finding again?
 
@@ -182,7 +182,7 @@ binyl gaps --low 192        # poor quality means mostly below 192 kbps
 
 ### 5️⃣ Move the library to another folder
 
-**Why?** 📦 New disk, bigger partition, a different folder layout. Moving
+New disk, bigger partition, a different folder layout. Moving
 the files is easy; keeping their history is the point. Without telling binyl,
 every song would look deleted and added again.
 
@@ -200,7 +200,7 @@ in one go. 🪄
 
 ### 6️⃣ Export your data and recover it
 
-**Why?** 🛟 Your files are backed up on other disks, but the *catalog* is
+Your files are backed up on other disks, but the *catalog* is
 where the work lives: which album is which, what you decided in review, and
 the history of every song you ever had. binyl keeps it recoverable two ways.
 

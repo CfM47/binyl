@@ -28,6 +28,26 @@ pub struct Config {
     pub musicbrainz: MusicBrainz,
     pub gaps: Gaps,
     pub write: Write,
+    pub covers: Covers,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Covers {
+    /// A cover narrower or shorter than this many pixels is small.
+    pub min_px: i64,
+    /// The size fetched from the Cover Art Archive: 250, 500, 1200 or
+    /// original (can weigh megabytes, in every song of the album).
+    pub size: String,
+}
+
+impl Default for Covers {
+    fn default() -> Self {
+        Covers {
+            min_px: 500,
+            size: "1200".into(),
+        }
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -277,8 +297,14 @@ fn check(config: &Config) -> Result<()> {
     };
     unit("match.auto_accept", config.matching.auto_accept)?;
     unit("gaps.share", config.gaps.share)?;
-    if config.quality.min_kbps <= 0 || config.gaps.new_years < 0 {
-        bail!("quality.min_kbps and gaps.new_years must be positive");
+    if !["250", "500", "1200", "original"].contains(&config.covers.size.as_str()) {
+        bail!(
+            "covers.size is 250, 500, 1200 or original, not {:?}",
+            config.covers.size
+        );
+    }
+    if config.quality.min_kbps <= 0 || config.gaps.new_years < 0 || config.covers.min_px <= 0 {
+        bail!("quality.min_kbps, gaps.new_years and covers.min_px must be positive");
     }
     Ok(())
 }

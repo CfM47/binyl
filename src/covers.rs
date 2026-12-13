@@ -51,6 +51,15 @@ impl Finder {
         if let Some(cover) = from_siblings(conn, release_id)? {
             return Ok(Some(cover));
         }
+        if let Some(cover) = self.online(conn, release_id)? {
+            return Ok(Some(cover));
+        }
+        from_folder(conn, release_id)
+    }
+
+    /// The Cover Art Archive's front for the identified edition, else for
+    /// its album (release group).
+    pub fn online(&self, conn: &Connection, release_id: i64) -> Result<Option<Cover>> {
         let (mbid, group): (Option<String>, Option<String>) = conn.query_row(
             "SELECT mbid, group_mbid FROM releases WHERE id = ?1",
             [release_id],
@@ -63,13 +72,19 @@ impl Finder {
                 return Ok(Some(cover));
             }
         }
-        from_folder(conn, release_id)
+        Ok(None)
     }
 
-    /// The Cover Art Archive's front, 1200 px when there is one. Answers,
+    /// The Cover Art Archive's front, at the configured size (`covers.size`). Answers,
     /// "none" included, are kept on disk so a second run asks nothing.
     fn archive(&self, kind: &str, id: &str) -> Option<Cover> {
-        let cached = self.cache.as_ref().map(|d| d.join(format!("{kind}-{id}")));
+        let size = crate::config::get().covers.size.as_str();
+        // 1200 px keeps the cache name of earlier versions.
+        let key = match size {
+            "1200" => format!("{kind}-{id}"),
+            other => format!("{kind}-{id}-{other}"),
+        };
+        let cached = self.cache.as_ref().map(|d| d.join(key));
         let source = format!("Cover Art Archive ({kind})");
         if let Some(path) = &cached
             && let Ok(data) = std::fs::read(path)
@@ -80,7 +95,10 @@ impl Finder {
                 source,
             });
         }
-        let url = format!("https://coverartarchive.org/{kind}/{id}/front-1200");
+        let url = match size {
+            "original" => format!("https://coverartarchive.org/{kind}/{id}/front"),
+            px => format!("https://coverartarchive.org/{kind}/{id}/front-{px}"),
+        };
         let response = self.http.get(&url).send().ok()?;
         let data = if response.status().is_success() {
             response.bytes().ok()?.to_vec()
@@ -174,6 +192,33 @@ fn from_folder(conn: &Connection, release_id: i64) -> Result<Option<Cover>> {
             path.file_name().unwrap_or_default().to_string_lossy()
         ),
     }))
+}
+
+/// Width and height of an image, from its header.
+pub fn dimensions(data: &[u8]) -> Option<(i64, i64)> {
+    imagesize::blob_size(data)
+        .ok()
+        .map(|s| (s.width as i64, s.height as i64))
+}
+
+/// The front cover a song carries (or its only picture): width, height and
+/// bytes; width and height 0 when the image cannot be measured. `None` when
+/// the song has no picture or cannot be read.
+pub fn measure(path: &Path) -> Option<(i64, i64, i64)> {
+    let file = Probe::open(path)
+        .and_then(|p| {
+            p.options(ParseOptions::new().parsing_mode(ParsingMode::Relaxed))
+                .read()
+        })
+        .ok()?;
+    let tag = file.primary_tag()?;
+    let pictures = tag.pictures();
+    let front = pictures
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront)
+        .or(pictures.first())?;
+    let (w, h) = dimensions(front.data()).unwrap_or((0, 0));
+    Some((w, h, front.data().len() as i64))
 }
 
 pub fn is_image(path: &Path) -> bool {

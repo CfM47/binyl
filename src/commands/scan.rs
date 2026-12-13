@@ -246,7 +246,8 @@ fn store(
             format = excluded.format, size = excluded.size, mtime = excluded.mtime,
             bitrate_kbps = excluded.bitrate_kbps, sample_rate = excluded.sample_rate,
             channels = excluded.channels, has_embedded_cover = excluded.has_embedded_cover,
-            tags_json = excluded.tags_json, scanned_at = excluded.scanned_at",
+            tags_json = excluded.tags_json, scanned_at = excluded.scanned_at,
+            cover_width = NULL, cover_height = NULL, cover_bytes = NULL",
         params![
             track_id,
             path_str,

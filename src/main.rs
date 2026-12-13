@@ -119,6 +119,22 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Album covers that are missing, small, mixed or not square; with
+    /// --update, better ones from the Cover Art Archive
+    Covers {
+        /// Only albums whose artist, title or folder contains this
+        #[arg(default_value = "")]
+        query: String,
+        /// Look for better covers and put them in the songs, asking first
+        #[arg(long)]
+        update: bool,
+        /// With --update: every album, not only those with a problem
+        #[arg(long)]
+        all: bool,
+        /// Put this image (a file or an address) in the album QUERY picks out
+        #[arg(long)]
+        from: Option<String>,
+    },
     /// Studio albums to look for, by artists whose albums you mostly have
     Gaps {
         /// Share of an artist's studio albums you must have, 0 to 1
@@ -242,6 +258,12 @@ fn main() -> Result<()> {
             only,
             dry_run,
         } => commands::organize::run(&conn, &config::library(root)?, &only, dry_run),
+        Command::Covers {
+            query,
+            update,
+            all,
+            from,
+        } => commands::covers::run(&conn, &query, update, all, from.as_deref()),
         Command::Gaps { share, since, low } => {
             let settings = config::get();
             let year: i32 = chrono::Datelike::year(&chrono::Local::now());

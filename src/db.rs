@@ -129,6 +129,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE releases ADD COLUMN group_mbid TEXT",
     "ALTER TABLE releases ADD COLUMN edition_date TEXT",
     "ALTER TABLE tracks ADD COLUMN track_total INTEGER",
+    // The front cover's size, measured by `binyl covers` when first needed.
+    "ALTER TABLE files ADD COLUMN cover_width INTEGER",
+    "ALTER TABLE files ADD COLUMN cover_height INTEGER",
+    "ALTER TABLE files ADD COLUMN cover_bytes INTEGER",
 ];
 
 fn migrate(conn: &Connection) -> Result<()> {

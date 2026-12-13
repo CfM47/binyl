@@ -47,6 +47,8 @@ you can't leave, no proprietary format.
   went, survives renames and moves.
 - 🔁 **One-way sync** to any number of disks: only changes are copied, moves
   are moves, nothing is ever deleted outright.
+- 🖼️ **Cover check**: albums with no cover, small, mixed or crooked ones,
+  and better ones from the Cover Art Archive in one command.
 - 🎯 **Gaps finder**: the studio albums you lack from the artists you
   mostly have, new releases flagged.
 - 🗃️ **A git-friendly ledger**: the catalog boiled down to a small text file
@@ -180,7 +182,27 @@ binyl gaps --since 2020     # flag albums from 2020 on as new
 binyl gaps --low 192        # poor quality means mostly below 192 kbps
 ```
 
-### 5️⃣ Move the library to another folder
+### 5️⃣ Fix album covers
+
+A 200×200 thumbnail looks awful on a big screen 📺, and an album whose songs
+carry three different covers looks broken in any player. binyl finds them and
+fixes them in one go.
+
+```sh
+binyl covers             # 🔎 no cover, small, mixed or not square, album by album
+binyl covers --update    # 🖼️ better covers from the Cover Art Archive, asking first
+```
+
+- 📏 Small means below `covers.min_px` (500 px by default). The first run
+  measures every cover once; after that it is instant. ⚡
+- 🛡️ A cover is only replaced by a **bigger** one, in every song of the
+  album. Back covers and booklets embedded in the songs stay.
+- 🔁 `binyl covers --update --all` looks for bigger covers for every album,
+  not only the ones with a problem.
+- 🎨 For albums the archive doesn't have, use one you found yourself:
+  `binyl covers "zona militar" --from cover.jpg` (a file or a URL).
+
+### 6️⃣ Move the library to another folder
 
 New disk, bigger partition, a different folder layout. Moving
 the files is easy; keeping their history is the point. Without telling binyl,
@@ -198,7 +220,7 @@ binyl scan                                     # ✅ should say 0 added, 0 gone
 `relocate` updates songs, album folders, copies and your configured library
 in one go. 🪄
 
-### 6️⃣ Export your data and recover it
+### 7️⃣ Export your data and recover it
 
 Your files are backed up on other disks, but the *catalog* is
 where the work lives: which album is which, what you decided in review, and
@@ -266,6 +288,8 @@ binyl config names.track --unset               # ↩️ back to the default
 | `gaps.share` | `0.6` | 📈 Share of an artist's studio albums you need to see the rest |
 | `gaps.new_years` | `3` | 🆕 Albums from this many years back count as new |
 | `write.covers` | `true` | 🖼️ Give songs without cover art their album's front cover |
+| `covers.min_px` | `500` | 📏 A cover narrower or shorter than this is small |
+| `covers.size` | `1200` | 📐 Size fetched from the Cover Art Archive: `250`, `500`, `1200` or `original` (can weigh megabytes, in every song) |
 
 Name templates take `{artist}`, `{album}`, `{year}`, `{type}`, `{disc}`,
 `{track}` and `{title}`; `{track:02}` pads with zeros. A field with no value
@@ -330,6 +354,7 @@ file disappears is marked gone with the date, never forgotten.
 | `write` | 🏷️ Write tags and covers into the files |
 | `organize` | 📂 Move songs into their folders |
 | `issues` | 🧾 Checklist of what to tidy by hand |
+| `covers` | 🖼️ Covers missing, small, mixed or not square; `--update` gets better ones |
 | `gaps` | 🎯 Albums to look for, and the ones to find in better quality |
 | `sync` | 🔁 Bring copies on other disks up to date |
 | `restore` | 💾 Rebuild library and catalog from a copy |

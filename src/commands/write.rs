@@ -40,8 +40,21 @@ struct Wanted {
     group_mbid: Option<String>,
     artist_mbid: Option<String>,
     album_artist_mbid: Option<String>,
-    /// Only for a song with no picture at all.
+    /// Only for a song with no picture at all, unless `replace_cover`.
     cover: Option<Rc<Cover>>,
+    /// Put `cover` in place of the song's front cover.
+    replace_cover: bool,
+}
+
+/// Put `cover` in place of a song's front cover (other pictures stay), saved
+/// the safe way. Returns what changed; empty when it already had it.
+pub fn set_cover(path: &Path, cover: Rc<Cover>) -> Result<Diff> {
+    let wanted = Wanted {
+        cover: Some(cover),
+        replace_cover: true,
+        ..Default::default()
+    };
+    write_one(path, &wanted, false)
 }
 
 struct Target {
@@ -364,6 +377,7 @@ fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
                     album_artist_mbid: r.get(17)?,
                     artist_mbid: only_paired(r.get(19)?),
                     cover: None,
+                    replace_cover: false,
                 },
             })
         })?
@@ -390,7 +404,7 @@ pub(crate) fn with_featured(title: &str, featured: Option<&str>) -> String {
     }
 }
 
-type Diff = Vec<(&'static str, String, String)>;
+pub(crate) type Diff = Vec<(&'static str, String, String)>;
 
 /// An old value as the reader should see it: stray padding made visible.
 fn show(old: &str) -> String {
@@ -722,6 +736,38 @@ fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {
             tag.set_picture(i, fixed);
         }
     }
+    // A new front cover, in place of the one there (or of the only picture).
+    if let Some(cover) = &wanted.cover
+        && wanted.replace_cover
+        && tag.tag_type() != TagType::Id3v1
+    {
+        let front = tag
+            .pictures()
+            .iter()
+            .position(|p| p.pic_type() == PictureType::CoverFront)
+            .or_else(|| (!tag.pictures().is_empty()).then_some(0));
+        let picture = Picture::unchecked(cover.data.clone())
+            .pic_type(PictureType::CoverFront)
+            .mime_type(cover.mime.clone())
+            .build();
+        let describe = |data: &[u8]| match crate::covers::dimensions(data) {
+            Some((w, h)) => format!("{w}×{h}, {} KB", data.len() / 1024),
+            None => format!("{} KB", data.len() / 1024),
+        };
+        match front {
+            Some(i) if tag.pictures()[i].data() == cover.data.as_slice() => {}
+            Some(i) => {
+                let old = describe(tag.pictures()[i].data());
+                tag.set_picture(i, picture);
+                diff.push(("cover", old, describe(&cover.data)));
+            }
+            None => {
+                tag.push_picture(picture);
+                diff.push(("cover", String::new(), describe(&cover.data)));
+            }
+        }
+        return diff;
+    }
     // ID3v1 has no room for pictures.
     if let Some(cover) = &wanted.cover
         && tag.pictures().is_empty()
@@ -772,7 +818,11 @@ fn remember(conn: &Connection, target: &Target, cover_added: bool) -> Result<()>
         .unwrap_or(0);
     conn.execute(
         "UPDATE files SET size = ?2, mtime = ?3, scanned_at = ?4,
-                has_embedded_cover = has_embedded_cover OR ?5 WHERE track_id = ?1",
+                has_embedded_cover = has_embedded_cover OR ?5,
+                cover_width = CASE WHEN ?5 THEN NULL ELSE cover_width END,
+                cover_height = CASE WHEN ?5 THEN NULL ELSE cover_height END,
+                cover_bytes = CASE WHEN ?5 THEN NULL ELSE cover_bytes END
+          WHERE track_id = ?1",
         params![
             target.track_id,
             meta.len() as i64,

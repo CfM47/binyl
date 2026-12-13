@@ -20,6 +20,7 @@ binyl issues -o list.md   # checklist of what to tidy by hand, by folder
 binyl apply --dry-run     # take the matches into the catalog (files untouched)
 binyl write "fever" --dry-run   # what each file's tags would become
 binyl write "fever"       # write them
+binyl organize ~/Music/Musica --dry-run   # every move, before making it
 ```
 
 `match` looks up the album (release group) and scores every edition of it
@@ -35,6 +36,12 @@ label, release type, sort names and MusicBrainz ids. Genre, cover art,
 comments and lyrics stay as they are. A second ID3v2 tag stacked behind the
 first is folded into it, and a save goes through a copy in the same folder
 that replaces the file only once it is complete.
+
+`organize` files identified songs as `Artist/Artist - Year - Album/NN Title`
+(`1-01`, `2-01` on several discs), singles and lone songs as
+`Artist/Singles/Title`, and compilations as `Varios/Year - Album`. Covers
+follow their folder, emptied folders are removed, and the catalog follows
+every move. Releases binyl could not identify stay where they are.
 
 `scan` recognises a song whose file was renamed or moved (same length and
 artist) and keeps its history instead of logging it as gone.

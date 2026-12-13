@@ -2,6 +2,7 @@ pub mod apply;
 pub mod issues;
 pub mod list;
 pub mod match_cmd;
+pub mod organize;
 pub mod review;
 pub mod scan;
 pub mod show;

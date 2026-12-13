@@ -82,6 +82,17 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Move identified songs into Artist/Artist - Year - Album folders
+    Organize {
+        /// Library folder to organise into, e.g. ~/Music/Musica
+        root: PathBuf,
+        /// Only songs whose path or new place contains all these words
+        #[arg(long, default_value = "")]
+        only: String,
+        /// Show every move without making it
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
         /// Releases whose artist or title contains this
@@ -120,6 +131,11 @@ fn main() -> Result<()> {
         Command::Issues { output } => commands::issues::run(&conn, output.as_deref()),
         Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
         Command::Write { query, dry_run } => commands::write::run(&conn, &query, dry_run),
+        Command::Organize {
+            root,
+            only,
+            dry_run,
+        } => commands::organize::run(&conn, &root, &only, dry_run),
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

@@ -222,7 +222,7 @@ fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
 
 /// "Love the Way You Lie" with Rihanna as guest reads
 /// "Love the Way You Lie (feat. Rihanna)", unless the title already says so.
-fn with_featured(title: &str, featured: Option<&str>) -> String {
+pub(crate) fn with_featured(title: &str, featured: Option<&str>) -> String {
     match featured {
         Some(guests) if !guests.is_empty() => {
             let lower = title.to_lowercase();

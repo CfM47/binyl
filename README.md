@@ -49,7 +49,10 @@ that replaces the file only once it is complete.
 end up with songs only: images, playlists, `desktop.ini` and the like go to
 `bin/<date>` beside the catalog, where they can be taken back from. A folder
 keeps its images while a song in it lacks a cover (run `write` first), and
-a folder with songs binyl could not identify is left as it is. Emptied
+songs MusicBrainz does not know go under `Uncatalogued/Artist/Artist - Year -
+Album/` (singles in `Uncatalogued/Artist/Singles/`, songs without tags under
+their old folder's name), keeping their file names and every file beside
+them: nothing there goes to the bin. Emptied
 folders are removed and the catalog follows every move.
 
 `gaps` lists the studio albums you lack by artists whose studio albums you

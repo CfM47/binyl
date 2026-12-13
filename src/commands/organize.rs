@@ -4,13 +4,15 @@
 //!   Artist/Singles/Title.ext                      singles, songs without album
 //!   Varios/Year - Album/NN Title.ext              various-artist compilations
 //!
-//! Names come from the catalog, so run `apply` first. Releases binyl could
-//! not identify stay where they are. Folders end up holding songs only:
-//! covers belong inside the songs (`binyl write` puts them there), so
-//! images, playlists, desktop.ini and the like go to binyl's bin, from
-//! where they can be taken back. A folder that still has songs binyl could
-//! not identify is left as it is. The catalog follows every move, so the
-//! history is kept.
+//!   Uncatalogued/Artist/Artist - Year - Album/<file>   not on MusicBrainz
+//!
+//! Names come from the catalog, so run `apply` first. Songs MusicBrainz does
+//! not know are filed by their own tags under Uncatalogued, keeping their
+//! file names and every file beside them (covers, tabs, notes). Elsewhere
+//! folders end up holding songs only: covers belong inside the songs
+//! (`binyl write` puts them there), so images, playlists, desktop.ini and
+//! the like go to binyl's bin, from where they can be taken back. The
+//! catalog follows every move, so the history is kept.
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, params};
@@ -24,7 +26,13 @@ struct Song {
     track_id: String,
     from: PathBuf,
     to: PathBuf,
+    /// Not on MusicBrainz: filed under Uncatalogued, its folder's other
+    /// files going along.
+    uncatalogued: bool,
 }
+
+/// Where songs MusicBrainz does not know go, with everything beside them.
+const UNCATALOGUED: &str = "Uncatalogued";
 
 /// Why a song is not moved, for the summary.
 #[derive(Default)]
@@ -41,6 +49,7 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
         .with_context(|| format!("no folder {}", root.display()))?;
     let (songs, mut left, managed) = plan(conn, &root, only)?;
     let sweep = sweep(&root, &songs, &managed, only.trim().is_empty())?;
+    let extras = companions(&songs)?;
 
     // Grouped by destination, so a folder reads as one album.
     let mut by_folder: BTreeMap<PathBuf, Vec<(&Path, &Path)>> = BTreeMap::new();
@@ -49,6 +58,12 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
             .entry(s.to.parent().unwrap_or(&root).to_path_buf())
             .or_default()
             .push((&s.from, &s.to));
+    }
+    for (from, to) in &extras {
+        by_folder
+            .entry(to.parent().unwrap_or(&root).to_path_buf())
+            .or_default()
+            .push((from, to));
     }
     let home = |p: &Path| {
         p.strip_prefix(root.parent().unwrap_or(&root))
@@ -106,6 +121,14 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
                     .push((s.from.clone(), PathBuf::from(format!("{e:#}")))),
             }
         }
+        // Covers, tabs, notes: kept with their uncatalogued songs.
+        for (from, to) in &extras {
+            if move_file(from, to).is_ok()
+                && let Some(dir) = from.parent()
+            {
+                touched_dirs.insert(dir.to_path_buf());
+            }
+        }
         let bin = bin_folder()?;
         let top = root.parent().unwrap_or(&root);
         for file in &sweep.bin {
@@ -150,13 +173,15 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
     println!();
     if dry_run {
         println!(
-            "{} song(s) would move and {} other file(s) go to the bin. Nothing moved (--dry-run).",
+            "{} song(s) and {} file(s) beside uncatalogued ones would move, {} other file(s) go to the bin. Nothing moved (--dry-run).",
             songs.len(),
+            extras.len(),
             sweep.bin.len()
         );
     } else {
         println!(
-            "{moved} song(s) moved, {} other file(s) to the bin.",
+            "{moved} song(s) and {} file(s) beside uncatalogued ones moved, {} other file(s) to the bin.",
+            extras.len(),
             sweep.bin.len()
         );
     }
@@ -169,7 +194,7 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
         );
     }
     println!(
-        "{} already in place, {} in releases not identified (left where they are).",
+        "{} already in place, {} without a name to file them by (left where they are).",
         left.in_place, left.unidentified
     );
     if !left.clash.is_empty() {
@@ -292,8 +317,46 @@ fn plan(
         let is_single = release.is_none()
             || kind.as_deref().is_some_and(|k| k.starts_with("Single"))
             || owned_here == 1;
+        // MusicBrainz does not know it: file it by its own tags, under
+        // Uncatalogued, keeping the file's name (its tags are unchecked).
+        let uncatalogued = group.is_none();
 
-        let to = if is_single {
+        let to = if uncatalogued {
+            let base = root.join(UNCATALOGUED);
+            // A single goes under its first main artist ("Axere"), not the
+            // whole credit ("Axere & Drumglass").
+            let artist = if is_single {
+                artist
+                    .clone()
+                    .or(album_artist.clone())
+                    .map(|a| first_artist(&a).to_string())
+            } else {
+                album_artist.clone().or(artist.clone())
+            };
+            match (&artist, &album) {
+                (Some(artist), Some(album)) if !is_single => {
+                    let artist = safe(artist);
+                    let year = year.map(|y| format!("{y} - ")).unwrap_or_default();
+                    base.join(&artist)
+                        .join(safe(&format!("{artist} - {year}{album}")))
+                        .join(&old_name)
+                }
+                (Some(artist), _) => base.join(safe(artist)).join("Singles").join(&old_name),
+                // No tags to go by: its folder's name will do, unless that
+                // is the library itself or a top folder ("Para Clasificar").
+                _ if from.starts_with(&base) => from.clone(),
+                _ => {
+                    let named = from
+                        .parent()
+                        .filter(|p| *p != root && p.parent() != root.parent())
+                        .and_then(|p| p.file_name());
+                    match named {
+                        Some(name) => base.join(safe(&name.to_string_lossy())).join(&old_name),
+                        None => base.join(&old_name),
+                    }
+                }
+            }
+        } else if is_single {
             let (Some(artist), Some(title)) = (artist.or(album_artist.clone()), title.as_ref())
             else {
                 left.unidentified += 1;
@@ -336,7 +399,9 @@ fn plan(
                 continue;
             }
         }
-        managed.insert(from.clone(), has_cover);
+        if !uncatalogued {
+            managed.insert(from.clone(), has_cover);
+        }
         if to == from {
             left.in_place += 1;
             continue;
@@ -354,7 +419,12 @@ fn plan(
             continue;
         }
         taken.insert(to.clone(), from.clone());
-        songs.push(Song { track_id, from, to });
+        songs.push(Song {
+            track_id,
+            from,
+            to,
+            uncatalogued,
+        });
     }
     Ok((songs, left, managed))
 }
@@ -410,6 +480,10 @@ fn sweep(
         need_covers: Vec::new(),
     };
     for dir in dirs {
+        // Everything under Uncatalogued is kept as it is.
+        if dir.starts_with(root.join(UNCATALOGUED)) {
+            continue;
+        }
         let mut others = Vec::new();
         let (mut foreign, mut coverless) = (false, false);
         for entry in std::fs::read_dir(&dir)?.flatten() {
@@ -475,6 +549,19 @@ fn artist_names(conn: &Connection) -> Result<HashMap<String, String>> {
     Ok(names)
 }
 
+/// "Axere & Drumglass", "A feat. B", "A, B": the first named. Credits
+/// MusicBrainz did not split come as one string.
+fn first_artist(credit: &str) -> &str {
+    let lower = credit.to_lowercase();
+    [" & ", ", ", " feat. ", " feat ", " ft. ", " x "]
+        .iter()
+        .filter_map(|sep| lower.find(sep))
+        .min()
+        .map(|i| credit[..i].trim())
+        .filter(|a| !a.is_empty())
+        .unwrap_or(credit)
+}
+
 fn is_various(artist: &str) -> bool {
     matches!(
         artist.to_lowercase().as_str(),
@@ -501,6 +588,58 @@ fn safe(name: &str) -> String {
     } else {
         trimmed.to_string()
     }
+}
+
+/// Whatever sits beside uncatalogued songs (covers, tabs, notes, other
+/// folders) goes along when all the songs of their folder go to one same
+/// place. Nothing of theirs goes to the bin.
+fn companions(songs: &[Song]) -> Result<Vec<(PathBuf, PathBuf)>> {
+    let mut targets: HashMap<&Path, HashSet<&Path>> = HashMap::new();
+    let mut moving: HashSet<&Path> = HashSet::new();
+    let mut catalogued: HashSet<&Path> = HashSet::new();
+    for s in songs {
+        if let (Some(from), Some(to)) = (s.from.parent(), s.to.parent()) {
+            if s.uncatalogued {
+                targets.entry(from).or_default().insert(to);
+            } else {
+                catalogued.insert(from);
+            }
+            moving.insert(&s.from);
+        }
+    }
+    let mut out = Vec::new();
+    for (dir, to) in targets {
+        if to.len() != 1 || catalogued.contains(dir) {
+            continue;
+        }
+        let to = to.into_iter().next().unwrap_or(dir);
+        if to == dir || to.ends_with("Singles") {
+            continue;
+        }
+        let mut others = Vec::new();
+        let mut audio_left = false;
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            if tags::is_audio(&path) {
+                audio_left |= !moving.contains(path.as_path());
+            } else {
+                others.push(path);
+            }
+        }
+        if audio_left {
+            continue;
+        }
+        for path in others {
+            if let Some(name) = path.file_name() {
+                let dest = to.join(name);
+                if !dest.exists() {
+                    out.push((path, dest));
+                }
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
 }
 
 fn has_audio(dir: &Path) -> bool {
@@ -552,6 +691,17 @@ mod tests {
         assert_eq!(safe("Am I Evil?"), "Am I Evil");
         assert_eq!(safe("...And Justice for All"), "...And Justice for All");
         assert_eq!(safe("AC/DC"), "AC-DC");
+    }
+
+    #[test]
+    fn singles_go_under_their_first_artist() {
+        assert_eq!(first_artist("Axere & Drumglass"), "Axere");
+        assert_eq!(
+            first_artist("Drumglass & Axere & The Pharmacist Music"),
+            "Drumglass"
+        );
+        assert_eq!(first_artist("Eminem feat. Rihanna"), "Eminem");
+        assert_eq!(first_artist("Metallica"), "Metallica");
     }
 
     #[test]

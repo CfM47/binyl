@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BASE: &str = "https://musicbrainz.org/ws/2";
-const USER_AGENT: &str = concat!("binyl/", env!("CARGO_PKG_VERSION"));
+const USER_AGENT: &str = concat!("binyl/", env!("CARGO_PKG_VERSION"), " ( ", env!("CARGO_PKG_REPOSITORY"), " )");
 const MIN_GAP: Duration = Duration::from_millis(1100);
 
 pub struct Client<'a> {

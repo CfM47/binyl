@@ -1,5 +1,5 @@
 [package]
-name = "binyl"
+name = "binyl-music"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.88"
@@ -7,6 +7,14 @@ description = "Terminal music library that completes, validates and writes corre
 authors = ["Jossué Arteche Muñoz"]
 license = "MIT"
 readme = "README.md"
+repository = "https://github.com/CfM47/binyl"
+keywords = ["music", "metadata", "musicbrainz", "tags", "library"]
+categories = ["command-line-utilities", "multimedia::audio"]
+exclude = ["/target", "/.github"]
+
+[[bin]]
+name = "binyl"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

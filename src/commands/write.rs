@@ -515,8 +515,12 @@ fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {
     }
     let year = wanted.year.map(|y| y.to_string());
     let old_year = tag.get_string(ItemKey::RecordingDate).unwrap_or_default();
-    // Keep a full date that already starts with the right year.
-    if year.as_deref().is_some_and(|y| !old_year.starts_with(y)) {
+    // Keep a full date that already starts with the right year, if it is a
+    // real date: "1996-96-00" cannot even be saved back.
+    if year
+        .as_deref()
+        .is_some_and(|y| !old_year.starts_with(y) || !is_date(old_year))
+    {
         text(tag, "year", ItemKey::RecordingDate, year.as_deref());
     }
     text(
@@ -574,6 +578,20 @@ fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {
         ItemKey::MusicBrainzReleaseArtistId,
         wanted.album_artist_mbid.as_deref(),
     );
+    // A comment whose language code is garbage cannot be saved back: mark
+    // it as of no stated language, as taggers do.
+    let comments: Vec<_> = tag.take(ItemKey::Comment).collect();
+    for mut item in comments {
+        if !item.lang().iter().all(u8::is_ascii_alphabetic) {
+            diff.push((
+                "comment language",
+                String::from_utf8_lossy(item.lang()).into_owned(),
+                "XXX".into(),
+            ));
+            item.set_lang(*b"XXX");
+        }
+        tag.push(item);
+    }
     // A picture saved without its image type is skipped by strict readers
     // (ffprobe, some players): name the type its bytes have.
     for i in 0..tag.pictures().len() {
@@ -608,6 +626,25 @@ fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {
     diff
 }
 
+/// "1996", "1996-04" or "1996-04-23" (maybe with a time), with a month and day that exist.
+fn is_date(text: &str) -> bool {
+    // A time after the date ("1996-04-23T20:00") is fine.
+    let date = text.split('T').next().unwrap_or_default();
+    let parts: Vec<&str> = date.split('-').collect();
+    let number = |i: usize, max: u32| {
+        parts
+            .get(i)
+            .and_then(|p| p.parse::<u32>().ok())
+            .is_some_and(|n| (1..=max).contains(&n))
+    };
+    match parts.len() {
+        1 => parts[0].len() == 4 && number(0, 9999),
+        2 => number(0, 9999) && number(1, 12),
+        3 => number(0, 9999) && number(1, 12) && number(2, 31),
+        _ => false,
+    }
+}
+
 /// The file changed under the catalog's feet: note its new size and time so
 /// the next scan does not take it for a new edit by hand.
 fn remember(conn: &Connection, target: &Target, cover_added: bool) -> Result<()> {
@@ -634,6 +671,12 @@ fn remember(conn: &Connection, target: &Target, cover_added: bool) -> Result<()>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn broken_dates_are_not_kept() {
+        assert!(is_date("1996") && is_date("1996-04") && is_date("1996-04-23"));
+        assert!(!is_date("1996-96-00") && !is_date("1996-04-00") && is_date("1996-04-23T10:00"));
+    }
 
     #[test]
     fn guests_go_in_the_title_once() {

@@ -317,7 +317,9 @@ fn relink_moves(tx: &Connection) -> Result<usize> {
     for (gi, g) in gone.iter().enumerate() {
         for (oi, o) in owned.iter().enumerate() {
             let drift = (g.duration - o.duration).abs();
-            if o.added_at < g.gone_at || drift > MOVE_LENGTH_SLACK_MS {
+            if !around_the_same_time(&o.added_at, &g.added_at, &g.gone_at)
+                || drift > MOVE_LENGTH_SLACK_MS
+            {
                 continue;
             }
             let same_file = g.size > 0 && g.size == o.size;
@@ -351,6 +353,25 @@ fn relink_moves(tx: &Connection) -> Result<usize> {
     Ok(moved)
 }
 
+/// A move shows up as a new song arriving close to when the old one went,
+/// before or after: scanning the new folder first and the old one later is
+/// as common as the other way round. It must also be newer than the old one.
+fn around_the_same_time(arrived: &str, old_added: &str, gone: &str) -> bool {
+    use chrono::DateTime;
+    let (Ok(arrived), Ok(old_added), Ok(gone)) = (
+        DateTime::parse_from_rfc3339(arrived),
+        DateTime::parse_from_rfc3339(old_added),
+        DateTime::parse_from_rfc3339(gone),
+    ) else {
+        return arrived >= gone;
+    };
+    arrived > old_added && (arrived - gone).num_hours().abs() <= MOVE_WINDOW_HOURS
+}
+
+/// How far apart, in hours, a disappearance and an arrival can be and still
+/// be one move.
+const MOVE_WINDOW_HOURS: i64 = 24;
+
 /// A retag can change a file's length by a few frames, not more.
 const MOVE_LENGTH_SLACK_MS: i64 = 1_000;
 const MOVE_SAME_TEXT: f64 = 0.85;
@@ -379,15 +400,44 @@ mod tests {
     #[test]
     fn a_renamed_song_keeps_its_history() {
         let conn = db::open(Path::new(":memory:")).unwrap();
-        song(&conn, "old", "Bonus Track", 200_000, "gone", "2026-01-02");
+        song(
+            &conn,
+            "old",
+            "Bonus Track",
+            200_000,
+            "gone",
+            "2026-01-02T10:00:00+00:00",
+        );
         conn.execute(
-            "UPDATE tracks SET added_at = '2025-01-01' WHERE id = 'old'",
+            "UPDATE tracks SET added_at = '2025-01-01T00:00:00+00:00' WHERE id = 'old'",
             [],
         )
         .unwrap();
-        song(&conn, "new", "Love Song", 200_400, "owned", "2026-01-02");
-        song(&conn, "deleted", "Glass", 120_000, "gone", "2026-01-02");
-        song(&conn, "kept", "Nebula", 120_000, "owned", "2024-01-01");
+        // Scanned the new folder first, the old one an hour later.
+        song(
+            &conn,
+            "new",
+            "Love Song",
+            200_400,
+            "owned",
+            "2026-01-02T09:00:00+00:00",
+        );
+        song(
+            &conn,
+            "deleted",
+            "Glass",
+            120_000,
+            "gone",
+            "2026-01-02T10:00:00+00:00",
+        );
+        song(
+            &conn,
+            "kept",
+            "Nebula",
+            120_000,
+            "owned",
+            "2024-01-01T00:00:00+00:00",
+        );
 
         assert_eq!(relink_moves(&conn).unwrap(), 1);
         let added: String = conn
@@ -395,7 +445,7 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert_eq!(added, "2025-01-01");
+        assert_eq!(added, "2025-01-01T00:00:00+00:00");
         let gone: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM tracks WHERE status = 'gone'",

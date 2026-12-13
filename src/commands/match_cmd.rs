@@ -140,6 +140,95 @@ pub fn run(
     Ok(())
 }
 
+/// Take the MusicBrainz release a person names (its id or its page's
+/// address, or its album's page) for the one release `query` picks out, as if accepted in review.
+/// For albums the search cannot find: odd titles, wrong tags.
+pub fn pin(conn: &Connection, query: &str, release: &str) -> Result<()> {
+    let mbid = release
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .unwrap_or(release)
+        .to_string();
+    if uuid::Uuid::parse_str(&mbid).is_err() {
+        anyhow::bail!("{release} is not a MusicBrainz release id or address");
+    }
+    // Every release, decided or not: naming one is a decision too.
+    let mut stmt = conn.prepare(
+        "SELECT r.id, COALESCE(a.name, ''), r.title, r.folder FROM releases r
+           LEFT JOIN artists a ON a.id = r.artist_id
+          WHERE (COALESCE(a.name, '') || ' ' || r.title || ' ' || COALESCE(r.folder, ''))
+                LIKE '%' || ?1 || '%'
+            AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'owned')",
+    )?;
+    let found: Vec<(i64, String, String, Option<String>)> = stmt
+        .query_map([query], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let (id, artist, title) = match found.as_slice() {
+        [(id, artist, title, _)] => (*id, artist.clone(), title.clone()),
+        [] => anyhow::bail!("no release matches \"{query}\""),
+        many => {
+            for (_, artist, title, folder) in many {
+                println!(
+                    "  {artist} - {title}  ({})",
+                    folder.as_deref().unwrap_or("")
+                );
+            }
+            anyhow::bail!(
+                "\"{query}\" picks out {} releases: narrow it down",
+                many.len()
+            );
+        }
+    };
+    let mut client = Client::new(conn)?;
+    let local = local_tracks(conn, id)?;
+    // An album's page (release group) works too: its best-fitting edition
+    // is taken.
+    let editions = if release.contains("release-group") {
+        client.group_releases(&mbid)?
+    } else {
+        match client.release(&mbid) {
+            Ok(r) => vec![r],
+            Err(_) => client.group_releases(&mbid)?,
+        }
+    };
+    let Some((remote, scored)) = editions
+        .into_iter()
+        .map(|r| {
+            let s = matcher::score(&title, &local, &r);
+            (r, s)
+        })
+        .max_by(|a, b| a.1.score.total_cmp(&b.1.score))
+    else {
+        anyhow::bail!("MusicBrainz has no release {mbid}");
+    };
+    conn.execute(
+        "INSERT OR REPLACE INTO matches(release_id, mbid, score, status, pairs_json, candidates,
+                                        matched_at, release_json)
+         VALUES (?1, ?2, ?3, 'accepted', ?4, '[]', ?5, ?6)",
+        params![
+            id,
+            remote.id,
+            scored.score,
+            serde_json::to_string(&scored.pairs)?,
+            chrono::Utc::now().to_rfc3339(),
+            serde_json::to_string(&remote)?
+        ],
+    )?;
+    println!(
+        "{artist} - {title}  →  {} - {}: accepted, {} of {} song(s) paired (score {:.2}).",
+        remote.artist(),
+        remote.title,
+        scored.pairs.len(),
+        local.len(),
+        scored.score
+    );
+    println!("Run `binyl apply` to take it in.");
+    Ok(())
+}
+
 fn releases_to_match(conn: &Connection, query: &str, redo: bool) -> Result<Vec<Pending>> {
     // Decisions a person made are never redone.
     let skip = if redo {

@@ -60,6 +60,10 @@ enum Command {
         /// Requests kept in flight; the rate stays at one a second regardless
         #[arg(long, default_value_t = 4)]
         jobs: usize,
+        /// Take this MusicBrainz release or album (id or page address) for
+        /// the one release QUERY picks out, as if accepted in review
+        #[arg(long)]
+        release: Option<String>,
     },
     /// Write a checklist of what to tidy by hand, folder by folder
     Issues {
@@ -128,7 +132,11 @@ fn main() -> Result<()> {
             redo,
             limit,
             jobs,
-        } => commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs),
+            release,
+        } => match release {
+            Some(release) => commands::match_cmd::pin(&conn, &query, &release),
+            None => commands::match_cmd::run(&conn, &db_path, &query, redo, limit, jobs),
+        },
         Command::Issues { output } => commands::issues::run(&conn, output.as_deref()),
         Command::Apply { query, dry_run } => commands::apply::run(&mut conn, &query, dry_run),
         Command::Write { query, dry_run } => commands::write::run(&conn, &query, dry_run),

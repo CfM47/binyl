@@ -28,7 +28,10 @@ against your files by title, length and position: two requests per release.
 MusicBrainz allows one request a second, so a first pass over a large library
 takes a while; it is resumable, keeps everything it fetches in the catalog,
 and `review` can run alongside it, picking up new matches as they land.
-Matches scoring 0.90 or more are taken automatically.
+Matches scoring 0.90 or more are taken automatically. When the search
+cannot find an album, name it: `binyl match "S & M" --release <MusicBrainz
+release or album page>` takes it as accepted, its best-fitting edition when
+given an album.
 
 `write` only touches releases taken in with `apply`, and only the fields
 binyl owns: titles, artists and guests, album, numbering, original year,

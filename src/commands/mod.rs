@@ -1,4 +1,5 @@
 pub mod apply;
+pub mod gaps;
 pub mod issues;
 pub mod list;
 pub mod match_cmd;

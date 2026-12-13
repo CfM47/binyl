@@ -98,6 +98,15 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Studio albums to look for, by artists whose albums you mostly have
+    Gaps {
+        /// Share of an artist's studio albums you must have, 0 to 1
+        #[arg(long, default_value_t = 0.6)]
+        share: f64,
+        /// Mark albums from this year on as new
+        #[arg(long, default_value_t = 2022)]
+        since: i32,
+    },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
         /// Releases whose artist or title contains this
@@ -145,6 +154,7 @@ fn main() -> Result<()> {
             only,
             dry_run,
         } => commands::organize::run(&conn, &root, &only, dry_run),
+        Command::Gaps { share, since } => commands::gaps::run(&conn, share, since),
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

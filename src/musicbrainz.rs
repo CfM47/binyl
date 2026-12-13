@@ -292,15 +292,54 @@ impl<'a> Client<'a> {
         serde_json::from_str(&body).with_context(|| format!("bad release response for {mbid}"))
     }
 
+    /// An artist's albums as MusicBrainz lists them on their page (groups
+    /// with only bootlegs left out). Asked again once a week: new albums are
+    /// the point.
+    pub fn artist_albums(&mut self, artist_mbid: &str) -> Result<Vec<ReleaseGroup>> {
+        #[derive(Deserialize)]
+        struct Page {
+            #[serde(rename = "release-groups")]
+            release_groups: Vec<ReleaseGroup>,
+            #[serde(rename = "release-group-count")]
+            count: usize,
+        }
+        let mut all = Vec::new();
+        loop {
+            let url = format!(
+                "{BASE}/release-group?artist={artist_mbid}&type=album&release-group-status=website-default&limit=100&offset={}&fmt=json",
+                all.len()
+            );
+            let body = self.get_fresh(&url, chrono::Duration::days(7))?;
+            let page: Page = serde_json::from_str(&body).context("bad release-group browse")?;
+            let got = page.release_groups.len();
+            all.extend(page.release_groups);
+            if got == 0 || all.len() >= page.count {
+                return Ok(all);
+            }
+        }
+    }
+
     fn get(&mut self, url: &str) -> Result<String> {
-        let cached: Option<String> = self
+        self.get_fresh(url, chrono::Duration::MAX)
+    }
+
+    /// A cached answer younger than `max_age`, else a new one.
+    fn get_fresh(&mut self, url: &str, max_age: chrono::Duration) -> Result<String> {
+        let cached: Option<(String, String)> = self
             .conn
-            .query_row("SELECT body FROM mb_cache WHERE url = ?1", [url], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT body, fetched_at FROM mb_cache WHERE url = ?1",
+                [url],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()?;
-        if let Some(body) = cached {
-            return Ok(body);
+        if let Some((body, fetched)) = cached {
+            let age = chrono::DateTime::parse_from_rfc3339(&fetched)
+                .map(|t| chrono::Utc::now().signed_duration_since(t))
+                .unwrap_or_default();
+            if age < max_age {
+                return Ok(body);
+            }
         }
         // MusicBrainz answers 503 both when we go too fast and when it is
         // simply busy; give it up to a minute before giving up on a request.

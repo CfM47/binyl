@@ -51,6 +51,11 @@ keeps its images while a song in it lacks a cover (run `write` first), and
 a folder with songs binyl could not identify is left as it is. Emptied
 folders are removed and the catalog follows every move.
 
+`gaps` lists the studio albums you lack by artists whose studio albums you
+mostly have (60% by default, `--share`), new ones since 2022 marked
+(`--since`). Albums you had and let go are not suggested again; each
+artist's list is asked of MusicBrainz again once a week.
+
 `scan` recognises a song whose file was renamed or moved (same length and
 artist) and keeps its history instead of logging it as gone.
 

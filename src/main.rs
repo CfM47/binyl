@@ -1,5 +1,6 @@
 mod ascii;
 mod commands;
+mod covers;
 mod credits;
 mod db;
 mod matcher;

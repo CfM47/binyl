@@ -1,16 +1,21 @@
 //! Write what the catalog knows into the files' own tags, so every player
 //! shows it. Only releases taken in with `binyl apply` are written, and
-//! only the fields binyl owns: genre, cover art, comments and lyrics stay.
+//! only the fields binyl owns: genre, comments and lyrics stay. A song
+//! without cover art gets its album's front cover; one it has is kept.
 
 use anyhow::{Context, Result};
 use lofty::config::{ParseOptions, ParsingMode, WriteOptions};
 use lofty::file::{AudioFile, TaggedFileExt};
+use lofty::picture::{MimeType, Picture, PictureType};
 use lofty::probe::Probe;
-use lofty::tag::{ItemKey, Tag};
+use lofty::tag::{ItemKey, Tag, TagType};
 use rusqlite::{Connection, params};
+use std::collections::HashMap;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
+use crate::covers::{Cover, Finder, sniff};
 use crate::tags::{Stack, stacked_id3v2};
 
 /// What one file should say. `None` leaves the field as the file has it.
@@ -34,20 +39,25 @@ struct Wanted {
     group_mbid: Option<String>,
     artist_mbid: Option<String>,
     album_artist_mbid: Option<String>,
+    /// Only for a song with no picture at all.
+    cover: Option<Rc<Cover>>,
 }
 
 struct Target {
     track_id: String,
     path: String,
+    release_id: i64,
+    has_cover: bool,
     wanted: Wanted,
 }
 
 pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
-    let targets = targets(conn, query)?;
+    let mut targets = targets(conn, query)?;
     if targets.is_empty() {
         println!("nothing to write: run `binyl apply` first.");
         return Ok(());
     }
+    let coverless = add_covers(conn, &mut targets)?;
     let (mut changed, mut same, mut failed) = (0, 0, Vec::new());
     // Files of one folder share their album fields: show those once, then
     // only what differs per song.
@@ -71,7 +81,7 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
         }
         changed += 1;
         if !dry_run {
-            remember(conn, target)?;
+            remember(conn, target, diff.iter().any(|(f, _, _)| *f == "cover"))?;
         }
         let name = path
             .file_name()
@@ -146,7 +156,57 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
             println!("  {} × {cause}, e.g. {}", paths.len(), paths[0]);
         }
     }
+    if !coverless.is_empty() {
+        println!(
+            "{} album(s) with songs left without cover, none found:",
+            coverless.len()
+        );
+        for album in &coverless {
+            println!("  {album}");
+        }
+    }
     Ok(())
+}
+
+/// Look up one front cover per album that has songs without any, and hand
+/// it to those songs. Returns the albums no cover was found for.
+fn add_covers(conn: &Connection, targets: &mut [Target]) -> Result<Vec<String>> {
+    let mut wanted: Vec<i64> = targets
+        .iter()
+        .filter(|t| !t.has_cover)
+        .map(|t| t.release_id)
+        .collect();
+    wanted.sort();
+    wanted.dedup();
+    if wanted.is_empty() {
+        return Ok(Vec::new());
+    }
+    eprintln!("looking for covers of {} album(s)…", wanted.len());
+    let finder = Finder::new()?;
+    let mut found: HashMap<i64, Rc<Cover>> = HashMap::new();
+    let mut missing = Vec::new();
+    for id in wanted {
+        match finder.find(conn, id)? {
+            Some(cover) => {
+                found.insert(id, Rc::new(cover));
+            }
+            None => missing.push(id),
+        }
+    }
+    for t in targets.iter_mut().filter(|t| !t.has_cover) {
+        t.wanted.cover = found.get(&t.release_id).cloned();
+    }
+    let mut names = Vec::new();
+    for id in missing {
+        if let Some(t) = targets.iter().find(|t| t.release_id == id) {
+            let folder = Path::new(&t.path)
+                .parent()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default();
+            names.push(format!("{} ({folder})", t.wanted.album));
+        }
+    }
+    Ok(names)
 }
 
 fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
@@ -160,7 +220,8 @@ fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
                   WHERE ta.track_id = t.id AND ta.role = 'main' ORDER BY ta.position LIMIT 1),
                 (SELECT group_concat(name, ' & ') FROM (
                    SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
-                    WHERE ta.track_id = t.id AND ta.role = 'featured' ORDER BY ta.position))
+                    WHERE ta.track_id = t.id AND ta.role = 'featured' ORDER BY ta.position)),
+                r.id, f.has_embedded_cover
            FROM tracks t
            JOIN files f ON f.track_id = t.id
            JOIN releases r ON r.id = t.release_id
@@ -192,6 +253,8 @@ fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
             Ok(Target {
                 track_id: r.get(0)?,
                 path: r.get(1)?,
+                release_id: r.get(21)?,
+                has_cover: r.get(22)?,
                 wanted: Wanted {
                     title: only_paired(title),
                     artist: only_paired(r.get(3)?),
@@ -213,6 +276,7 @@ fn targets(conn: &Connection, query: &str) -> Result<Vec<Target>> {
                     album_artist_sort: r.get(16)?,
                     album_artist_mbid: r.get(17)?,
                     artist_mbid: only_paired(r.get(19)?),
+                    cover: None,
                 },
             })
         })?
@@ -505,12 +569,43 @@ fn apply(tag: &mut Tag, wanted: &Wanted) -> Diff {
         ItemKey::MusicBrainzReleaseArtistId,
         wanted.album_artist_mbid.as_deref(),
     );
+    // A picture saved without its image type is skipped by strict readers
+    // (ffprobe, some players): name the type its bytes have.
+    for i in 0..tag.pictures().len() {
+        let p = &tag.pictures()[i];
+        if matches!(p.mime_type(), None | Some(MimeType::Unknown(_))) {
+            let mime = sniff(p.data());
+            let fixed = Picture::unchecked(p.data().to_vec())
+                .pic_type(p.pic_type())
+                .mime_type(mime.clone())
+                .build();
+            diff.push(("cover", "(no image type)".into(), format!("{mime}")));
+            tag.set_picture(i, fixed);
+        }
+    }
+    // ID3v1 has no room for pictures.
+    if let Some(cover) = &wanted.cover
+        && tag.pictures().is_empty()
+        && tag.tag_type() != TagType::Id3v1
+    {
+        tag.push_picture(
+            Picture::unchecked(cover.data.clone())
+                .pic_type(PictureType::CoverFront)
+                .mime_type(cover.mime.clone())
+                .build(),
+        );
+        diff.push((
+            "cover",
+            String::new(),
+            format!("from {} ({} KB)", cover.source, cover.data.len() / 1024),
+        ));
+    }
     diff
 }
 
 /// The file changed under the catalog's feet: note its new size and time so
 /// the next scan does not take it for a new edit by hand.
-fn remember(conn: &Connection, target: &Target) -> Result<()> {
+fn remember(conn: &Connection, target: &Target, cover_added: bool) -> Result<()> {
     let meta = std::fs::metadata(&target.path)?;
     let mtime = meta
         .modified()?
@@ -518,12 +613,14 @@ fn remember(conn: &Connection, target: &Target) -> Result<()> {
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
     conn.execute(
-        "UPDATE files SET size = ?2, mtime = ?3, scanned_at = ?4 WHERE track_id = ?1",
+        "UPDATE files SET size = ?2, mtime = ?3, scanned_at = ?4,
+                has_embedded_cover = has_embedded_cover OR ?5 WHERE track_id = ?1",
         params![
             target.track_id,
             meta.len() as i64,
             mtime,
-            chrono::Utc::now().to_rfc3339()
+            chrono::Utc::now().to_rfc3339(),
+            cover_added
         ],
     )?;
     Ok(())

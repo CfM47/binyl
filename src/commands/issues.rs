@@ -472,6 +472,8 @@ fn loose_tracks(conn: &Connection, report: &mut Report) -> Result<()> {
 fn folders(conn: &Connection, report: &mut Report) -> Result<()> {
     let mut stmt = conn.prepare(
         "SELECT f.path, COALESCE(a.name, '?') || ' - ' || r.title
+                -- Two albums may share a title: Killswitch Engage (2000, 2009).
+                || COALESCE(' (' || r.year || ')', '')
            FROM tracks t JOIN files f ON f.track_id = t.id
            JOIN releases r ON r.id = t.release_id LEFT JOIN artists a ON a.id = r.artist_id
           WHERE t.status = 'owned'",

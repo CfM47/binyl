@@ -133,13 +133,18 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Write the catalog as text files to keep in git: songs.jsonl, albums.jsonl
+    /// Write the whole catalog as catalog.sql, a text file to keep in git
     Export {
         /// Folder to write into, e.g. ~/binyl-ledger
         dir: PathBuf,
-        /// Also commit the files, if the folder is a git repository
+        /// Also commit it, if the folder is a git repository
         #[arg(long)]
         commit: bool,
+    },
+    /// Rebuild the catalog from an export, into an empty catalog
+    Import {
+        /// The export folder, or its catalog.sql
+        dir: PathBuf,
     },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
@@ -201,6 +206,7 @@ fn main() -> Result<()> {
             dry_run,
         } => commands::sync::restore(conn, &db_path, &copy, &root, dry_run),
         Command::Export { dir, commit } => commands::export::run(&conn, &dir, commit),
+        Command::Import { dir } => commands::export::import(&mut conn, &dir),
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

@@ -1,162 +1,199 @@
-//! The catalog as plain text for git: one song per line, one album per
-//! line, always in the same order, so a commit's diff reads as "these songs
-//! came, these went, this album was identified". The SQLite file itself is
-//! a poor fit for git (binary, and mostly MusicBrainz cache).
+//! The catalog as one SQL text file for git, `catalog.sql`, from which
+//! `binyl import` rebuilds the same catalog. Every row of every table is
+//! there, one INSERT per line, in primary-key order, so git stores each
+//! commit as the few lines that changed. Only the MusicBrainz cache is left
+//! out: it fills again on demand. Paths under the home folder are written
+//! with `~`, so a new computer or user name reads them as its own.
 
 use anyhow::{Context, Result, bail};
 use rusqlite::Connection;
-use serde::Serialize;
-use std::io::Write;
+use rusqlite::types::Value;
+use std::fmt::Write as _;
+use std::io::{BufRead, Write};
 use std::path::Path;
 
-#[derive(Serialize)]
-struct Song {
-    artist: Option<String>,
-    album: Option<String>,
-    year: Option<i64>,
-    disc: Option<i64>,
-    track: Option<i64>,
-    title: Option<String>,
-    length: Option<String>,
-    status: String,
-    added: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    gone: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    gone_reason: Option<String>,
-    format: Option<String>,
-    kbps: Option<i64>,
-    path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    recording_mbid: Option<String>,
-    id: String,
-}
+const FILE: &str = "catalog.sql";
+/// First line of the file; bumped when its shape changes.
+const HEADER: &str = "-- binyl catalog, format 1";
 
-#[derive(Serialize)]
-struct Album {
-    artist: Option<String>,
-    title: String,
-    year: Option<i64>,
-    #[serde(rename = "type")]
-    kind: Option<String>,
-    label: Option<String>,
-    songs_owned: i64,
-    songs_gone: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    release_mbid: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    release_group_mbid: Option<String>,
-    /// What came of looking it up: auto, accepted, rejected, pending, none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    match_status: Option<String>,
-}
+/// Tables in the order they can be filled, and how to sort their rows.
+const TABLES: &[(&str, &str)] = &[
+    ("artists", "id"),
+    ("releases", "id"),
+    ("matches", "release_id"),
+    ("tracks", "id"),
+    ("files", "id"),
+    ("track_artists", "track_id, artist_id, role"),
+    ("mirrors", "id"),
+];
+
+/// Columns holding paths, written with `~` for the home folder.
+const PATHS: &[(&str, &str)] = &[
+    ("files", "path"),
+    ("releases", "folder"),
+    ("mirrors", "path"),
+    ("mirrors", "source"),
+];
 
 pub fn run(conn: &Connection, dir: &Path, commit: bool) -> Result<()> {
     std::fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
     let home = std::env::var("HOME").unwrap_or_default();
-    let tilde = |p: String| {
-        if !home.is_empty() && p.starts_with(&home) {
-            format!("~{}", &p[home.len()..])
-        } else {
-            p
-        }
-    };
+    let path = dir.join(FILE);
+    let part = dir.join(format!("{FILE}.part"));
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
+    writeln!(out, "{HEADER}")?;
+    for (table, order) in TABLES {
+        dump(conn, table, order, &home, &mut out)?;
+    }
+    out.flush()?;
+    drop(out);
+    std::fs::rename(&part, &path)?;
 
-    let mut stmt = conn.prepare(
-        "SELECT COALESCE(t.artist_credit, r.artist_credit, a.name), r.title, r.year, t.disc_no, t.track_no,
-                t.title, t.duration_ms, t.status, t.added_at, t.gone_at, t.gone_reason,
-                f.format, f.bitrate_kbps, f.path, t.mbid, t.id
-           FROM tracks t
-           LEFT JOIN files f ON f.track_id = t.id
-           LEFT JOIN releases r ON r.id = t.release_id
-           LEFT JOIN artists a ON a.id = r.artist_id
-          ORDER BY LOWER(COALESCE(r.artist_credit, a.name, '')), r.year, LOWER(r.title),
-                   r.id, t.disc_no, t.track_no, LOWER(t.title), t.id",
+    let (owned, gone): (i64, i64) = conn.query_row(
+        "SELECT COUNT(*) FILTER (WHERE status = 'owned'), COUNT(*) FILTER (WHERE status = 'gone')
+           FROM tracks",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    let songs: Vec<Song> = stmt
-        .query_map([], |r| {
-            let ms: Option<i64> = r.get(6)?;
-            Ok(Song {
-                artist: r.get(0)?,
-                album: r.get(1)?,
-                year: r.get(2)?,
-                disc: r.get(3)?,
-                track: r.get(4)?,
-                title: r.get(5)?,
-                length: ms.map(crate::ui::duration),
-                status: r.get(7)?,
-                added: r.get(8)?,
-                gone: r.get(9)?,
-                gone_reason: r.get(10)?,
-                format: r.get(11)?,
-                kbps: r.get(12)?,
-                path: r.get::<_, Option<String>>(13)?.map(&tilde),
-                recording_mbid: r.get(14)?,
-                id: r.get(15)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    let mut stmt = conn.prepare(
-        "SELECT COALESCE(r.artist_credit, a.name), r.title, r.year, r.release_type, r.label,
-                (SELECT COUNT(*) FROM tracks t WHERE t.release_id = r.id AND t.status = 'owned'),
-                (SELECT COUNT(*) FROM tracks t WHERE t.release_id = r.id AND t.status = 'gone'),
-                r.mbid, r.group_mbid, m.status
-           FROM releases r
-           LEFT JOIN artists a ON a.id = r.artist_id
-           LEFT JOIN matches m ON m.release_id = r.id
-          WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id)
-          ORDER BY LOWER(COALESCE(r.artist_credit, a.name, '')), r.year, LOWER(r.title), r.id",
-    )?;
-    let albums: Vec<Album> = stmt
-        .query_map([], |r| {
-            Ok(Album {
-                artist: r.get(0)?,
-                title: r.get(1)?,
-                year: r.get(2)?,
-                kind: r.get(3)?,
-                label: r.get(4)?,
-                songs_owned: r.get(5)?,
-                songs_gone: r.get(6)?,
-                release_mbid: r.get(7)?,
-                release_group_mbid: r.get(8)?,
-                match_status: r.get(9)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-
-    write_lines(&dir.join("songs.jsonl"), &songs)?;
-    write_lines(&dir.join("albums.jsonl"), &albums)?;
-    let owned = songs.iter().filter(|s| s.status == "owned").count();
     println!(
-        "{} song(s) ({owned} owned, {} gone) and {} album(s) written to {}.",
-        songs.len(),
-        songs.len() - owned,
-        albums.len(),
-        dir.display()
+        "{owned} song(s) owned, {gone} gone, written to {} ({}).",
+        path.display(),
+        crate::commands::sync::human(std::fs::metadata(&path)?.len())
     );
     if commit {
-        git_commit(dir, owned, songs.len() - owned)?;
+        git_commit(dir, &format!("{owned} owned, {gone} gone"))?;
     }
     Ok(())
 }
 
-/// One JSON object per line, written whole or not at all.
-fn write_lines<T: Serialize>(path: &Path, rows: &[T]) -> Result<()> {
-    let part = path.with_extension("jsonl.part");
-    let mut out = std::io::BufWriter::new(std::fs::File::create(&part)?);
-    for row in rows {
-        serde_json::to_writer(&mut out, row)?;
-        out.write_all(b"\n")?;
+/// One INSERT per row, columns named, so the file reads back whatever order
+/// a catalog's columns ended up in.
+fn dump(
+    conn: &Connection,
+    table: &str,
+    order: &str,
+    home: &str,
+    out: &mut impl Write,
+) -> Result<()> {
+    let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY {order}"))?;
+    let names: Vec<String> = stmt.column_names().map(str::to_string).collect();
+    let prefix = format!("INSERT INTO {table}({}) VALUES(", names.join(","));
+    let mut rows = stmt.query([])?;
+    let mut line = String::new();
+    while let Some(row) = rows.next()? {
+        line.clear();
+        line.push_str(&prefix);
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                line.push(',');
+            }
+            let mut value = row.get::<_, Value>(i)?;
+            if let Value::Text(t) = &value
+                && PATHS.contains(&(table, name.as_str()))
+                && !home.is_empty()
+                && let Some(rest) = t.strip_prefix(home)
+                && (rest.is_empty() || rest.starts_with('/'))
+            {
+                value = Value::Text(format!("~{rest}"));
+            }
+            literal(&value, &mut line)?;
+        }
+        line.push_str(");\n");
+        out.write_all(line.as_bytes())?;
     }
-    out.flush()?;
-    drop(out);
-    std::fs::rename(&part, path)?;
+    Ok(())
+}
+
+/// A value as SQL, on one line: line breaks inside text become char(10).
+fn literal(value: &Value, out: &mut String) -> Result<()> {
+    match value {
+        Value::Null => out.push_str("NULL"),
+        Value::Integer(n) => write!(out, "{n}")?,
+        Value::Real(x) if x.is_finite() => write!(out, "{x:?}")?,
+        Value::Real(_) => out.push_str("NULL"),
+        Value::Text(t) => {
+            out.push('\'');
+            for c in t.chars() {
+                match c {
+                    '\'' => out.push_str("''"),
+                    '\n' => out.push_str("'||char(10)||'"),
+                    '\r' => out.push_str("'||char(13)||'"),
+                    c => out.push(c),
+                }
+            }
+            out.push('\'');
+        }
+        Value::Blob(b) => {
+            out.push_str("X'");
+            for byte in b {
+                write!(out, "{byte:02X}")?;
+            }
+            out.push('\'');
+        }
+    }
+    Ok(())
+}
+
+/// Rebuild the catalog from an export, into an empty catalog.
+pub fn import(conn: &mut Connection, dir: &Path) -> Result<()> {
+    let path = if dir.is_dir() {
+        dir.join(FILE)
+    } else {
+        dir.to_path_buf()
+    };
+    let file = std::fs::File::open(&path)
+        .with_context(|| format!("no {}: is it a binyl export?", path.display()))?;
+    let mut lines = std::io::BufReader::new(file).lines();
+    let first = lines.next().transpose()?.unwrap_or_default();
+    if first != HEADER {
+        bail!(
+            "{} is not a binyl export binyl can read (\"{first}\")",
+            path.display()
+        );
+    }
+    let existing: i64 = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM tracks) + (SELECT COUNT(*) FROM releases)
+              + (SELECT COUNT(*) FROM artists)",
+        [],
+        |r| r.get(0),
+    )?;
+    if existing > 0 {
+        bail!("the catalog is not empty: point BINYL_DB at a new file, or move the old one away");
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let tx = conn.transaction()?;
+    tx.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+    for (n, line) in lines.enumerate() {
+        let line = line?;
+        if line.trim().is_empty() || line.starts_with("--") {
+            continue;
+        }
+        tx.execute_batch(&line)
+            .with_context(|| format!("{} line {}", path.display(), n + 2))?;
+    }
+    for (table, column) in PATHS {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET {column} = ?1 || substr({column}, 2)
+                  WHERE {column} = '~' OR {column} LIKE '~/%'"
+            ),
+            [&home],
+        )?;
+    }
+    tx.commit()?;
+    let (songs, albums): (i64, i64) = conn.query_row(
+        "SELECT (SELECT COUNT(*) FROM tracks), (SELECT COUNT(*) FROM releases)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    println!(
+        "{songs} song(s) and {albums} album(s) imported. Run `binyl scan` on the library to check the files."
+    );
     Ok(())
 }
 
 /// Commit the export when the folder is a git repository and it changed.
-fn git_commit(dir: &Path, owned: usize, gone: usize) -> Result<()> {
+fn git_commit(dir: &Path, message: &str) -> Result<()> {
     let git = |args: &[&str]| {
         std::process::Command::new("git")
             .arg("-C")
@@ -175,24 +212,12 @@ fn git_commit(dir: &Path, owned: usize, gone: usize) -> Result<()> {
             dir.display()
         );
     }
-    git(&["add", "songs.jsonl", "albums.jsonl"])?;
+    git(&["add", FILE])?;
     if git(&["diff", "--cached", "--quiet"])?.status.success() {
         println!("Nothing changed since the last commit.");
         return Ok(());
     }
-    let stat = git(&["diff", "--cached", "--numstat", "songs.jsonl"])?;
-    let summary = String::from_utf8_lossy(&stat.stdout);
-    let numbers: Vec<usize> = summary
-        .split_whitespace()
-        .take(2)
-        .map(|n| n.parse().unwrap_or(0))
-        .collect();
-    let (added, removed) = (
-        numbers.first().copied().unwrap_or(0),
-        numbers.get(1).copied().unwrap_or(0),
-    );
-    let message = format!("{owned} owned, {gone} gone ({added} line(s) in, {removed} out)");
-    let out = git(&["commit", "-q", "-m", &message])?;
+    let out = git(&["commit", "-q", "-m", message])?;
     if !out.status.success() {
         bail!(
             "git commit failed: {}",
@@ -201,4 +226,58 @@ fn git_commit(dir: &Path, owned: usize, gone: usize) -> Result<()> {
     }
     println!("Committed: {message}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_stays_on_one_line_and_reads_back() {
+        let mut s = String::new();
+        literal(&Value::Text("it's\na".into()), &mut s).unwrap();
+        assert_eq!(s, "'it''s'||char(10)||'a'");
+        let conn = Connection::open_in_memory().unwrap();
+        let back: String = conn
+            .query_row(&format!("SELECT {s}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(back, "it's\na");
+    }
+
+    #[test]
+    fn export_and_import_give_back_the_same_catalog() {
+        let base = std::env::temp_dir().join(format!("binyl-export-{}", uuid::Uuid::new_v4()));
+        let conn = crate::db::open(&base.join("a.db")).unwrap();
+        let home = std::env::var("HOME").unwrap_or_default();
+        conn.execute_batch(&format!(
+            "INSERT INTO artists(id, name, mbid) VALUES (1, 'Metallica', 'm1');
+             INSERT INTO releases(id, artist_id, title, year, folder)
+                  VALUES (7, 1, 'Load', 1996, '{home}/Music/Load');
+             INSERT INTO matches(release_id, mbid, score, status, matched_at, release_json)
+                  VALUES (7, 'r1', 0.97, 'auto', 'now', '{{\"a\": \"b''c\"}}');
+             INSERT INTO tracks(id, release_id, title, status, added_at, gone_at)
+                  VALUES ('t1', 7, 'Until It Sleeps', 'gone', 'then', 'now');
+             INSERT INTO track_artists VALUES ('t1', 1, 'main', 0);
+             INSERT INTO files(track_id, path, format, size, mtime, scanned_at, tags_json)
+                  VALUES ('t1', '{home}/Music/Load/04.mp3', 'mp3', 10, 5, 'now', 'x' || char(10) || 'y');"
+        ))
+        .unwrap();
+        run(&conn, &base.join("out"), false).unwrap();
+        let mut copy = crate::db::open(&base.join("b.db")).unwrap();
+        import(&mut copy, &base.join("out")).unwrap();
+        run(&copy, &base.join("again"), false).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(base.join("out").join(FILE)).unwrap(),
+            std::fs::read_to_string(base.join("again").join(FILE)).unwrap(),
+        );
+        let path: String = copy
+            .query_row("SELECT path FROM files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(path, format!("{home}/Music/Load/04.mp3"));
+        assert!(
+            import(&mut copy, &base.join("out")).is_err(),
+            "not into a full catalog"
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
 }

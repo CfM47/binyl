@@ -83,12 +83,16 @@ a `binyl scan` then confirms it, history included.
 
 ## History in git
 
-`binyl export ~/binyl-ledger` writes the catalog as text: `songs.jsonl`, one
-song per line (owned and gone, with when it came and went), and
-`albums.jsonl`, one album per line with what MusicBrainz said. The order is
-always the same, so a diff reads as songs that came and went. With
-`--commit`, binyl commits the files when the folder is a git repository
-(`git init ~/binyl-ledger` once).
+`binyl export ~/binyl-ledger` writes the whole catalog (everything but the
+MusicBrainz cache) as one text file, `catalog.sql`: one row per line, always
+in the same order, home paths written with `~`. With `--commit`, binyl
+commits it when the folder is a git repository (`git init ~/binyl-ledger`
+once). Git keeps only the lines that changed, so each commit costs a few
+kilobytes even though the file is around 13 MB.
+
+`binyl import ~/binyl-ledger` rebuilds the catalog from it, into an empty
+catalog, on any computer: exporting the rebuilt catalog gives the same file.
+Run `binyl scan` afterwards to check the files.
 
 The catalog lives in the platform data dir (`~/.local/share/binyl/catalog.db`
 on Linux); set `BINYL_DB` to use another file.

@@ -499,7 +499,8 @@ fn folders(conn: &Connection, report: &mut Report) -> Result<()> {
             .join(", ")
     };
     for (folder, releases) in &by_folder {
-        if releases.len() > 1 {
+        // Singles hold songs of many releases by design.
+        if releases.len() > 1 && !folder.ends_with("/Singles") {
             report.add(
                 folder,
                 Kind::Mixed,

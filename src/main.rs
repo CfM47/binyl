@@ -110,6 +110,29 @@ enum Command {
         #[arg(long, default_value_t = 128)]
         low: i64,
     },
+    /// Bring a copy of the library on another disk up to date, one way
+    Sync {
+        /// The library folder, e.g. ~/Music/Musica
+        source: PathBuf,
+        /// The copy, e.g. /run/media/you/Disk/Musica (created if missing)
+        dest: PathBuf,
+        /// What to call this copy; defaults to the disk's name
+        #[arg(long)]
+        name: Option<String>,
+        /// Show what would change without changing it
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Rebuild the library and catalog on a new computer from a copy
+    Restore {
+        /// The copy, e.g. /run/media/you/Disk/Musica
+        copy: PathBuf,
+        /// Where the library goes, e.g. ~/Music/Musica
+        root: PathBuf,
+        /// Show what would be copied without copying it
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Forget the matches of some releases, even accepted and applied ones
     Unmatch {
         /// Releases whose artist or title contains this
@@ -158,6 +181,17 @@ fn main() -> Result<()> {
             dry_run,
         } => commands::organize::run(&conn, &root, &only, dry_run),
         Command::Gaps { share, since, low } => commands::gaps::run(&conn, share, since, low),
+        Command::Sync {
+            source,
+            dest,
+            name,
+            dry_run,
+        } => commands::sync::run(&conn, &source, &dest, name.as_deref(), dry_run),
+        Command::Restore {
+            copy,
+            root,
+            dry_run,
+        } => commands::sync::restore(conn, &db_path, &copy, &root, dry_run),
         Command::Unmatch { query } => commands::unmatch::run(&mut conn, &query),
         Command::Review { query, all } => commands::review::run(&conn, &query, all),
     }

@@ -21,6 +21,7 @@ binyl apply --dry-run     # take the matches into the catalog (files untouched)
 binyl write "fever" --dry-run   # what each file's tags would become
 binyl write "fever"       # write them
 binyl organize ~/Music/Musica --dry-run   # every move, before making it
+binyl sync ~/Music/Musica /run/media/you/Disk/Musica   # bring a copy up to date
 ```
 
 `match` looks up the album (release group) and scores every edition of it
@@ -60,6 +61,22 @@ albums you have mostly below 128 kbps (`--low`), to find again.
 
 `scan` recognises a song whose file was renamed or moved (same length and
 artist) and keeps its history instead of logging it as gone.
+
+## Copies on other disks
+
+`sync` keeps a copy of the library folder on another disk, one way: the
+library is the original. New and changed files are copied (through a partial
+file renamed into place), renamed and moved files are moved on the copy
+instead of copied again, and files gone from the library go to the copy's
+`.binyl/bin/<date>`. Each copy gets an id in `.binyl/mirror.json`, so any
+number of disks can be kept, wherever they mount; `stats` says how far behind
+each one is. Names that differ only in case are reported, since a
+Windows-formatted disk holds only one of them.
+
+Every sync also leaves a snapshot of the catalog in `.binyl/catalog.db`. On a
+new computer, `binyl restore /run/media/you/Disk/Musica ~/Music/Musica` copies
+the music back, installs that catalog and moves its paths to the new folder;
+a `binyl scan` then confirms it, history included.
 
 The catalog lives in the platform data dir (`~/.local/share/binyl/catalog.db`
 on Linux); set `BINYL_DB` to use another file.

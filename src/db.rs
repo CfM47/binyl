@@ -68,6 +68,18 @@ CREATE TABLE IF NOT EXISTS files (
     scanned_at         TEXT NOT NULL
 );
 
+-- Copies of the library on other disks, kept by `binyl sync`. The id is
+-- also written on the copy itself, so a disk is known wherever it mounts.
+CREATE TABLE IF NOT EXISTS mirrors (
+    id         TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    path       TEXT NOT NULL,
+    source     TEXT NOT NULL,
+    synced_at  TEXT NOT NULL,
+    files      INTEGER NOT NULL,
+    bytes      INTEGER NOT NULL
+);
+
 -- The best MusicBrainz release found for a local release, and what became
 -- of it. 'auto' was good enough to take unasked; 'pending' waits for review.
 CREATE TABLE IF NOT EXISTS matches (

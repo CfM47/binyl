@@ -161,6 +161,30 @@ pub fn run(conn: &Connection) -> Result<()> {
         )?,
         owned,
     );
+
+    let mirrors = crate::commands::sync::mirrors(conn)?;
+    if !mirrors.is_empty() {
+        println!("\ncopies");
+        for (name, path, synced) in mirrors {
+            // Songs taken in or let go since: what the copy is behind on.
+            let behind: i64 = conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM tracks WHERE added_at > ?1)
+                      + (SELECT COUNT(*) FROM tracks WHERE gone_at > ?1)
+                      + (SELECT COUNT(*) FROM files WHERE scanned_at > ?1)",
+                [&synced],
+                |r| r.get(0),
+            )?;
+            let days = chrono::DateTime::parse_from_rfc3339(&synced)
+                .map(|t| (chrono::Utc::now() - t.with_timezone(&chrono::Utc)).num_days())
+                .unwrap_or(0);
+            let state = if behind == 0 {
+                "up to date".to_string()
+            } else {
+                format!("{behind} change(s) behind")
+            };
+            println!("  {name:<30} synced {days} day(s) ago, {state}  ({path})");
+        }
+    }
     Ok(())
 }
 

@@ -2,7 +2,10 @@
 //!
 //!   Artist/Artist - Year - Album/NN Title.ext     (1-NN, 2-NN on several discs)
 //!   Artist/Singles/Title.ext                      singles, songs without album
-//!   Varios/Year - Album/NN Title.ext              various-artist compilations
+//!   Various Artists/Year - Album/NN Title.ext     various-artist compilations
+//!
+//! Folder names and the album and song name templates come from the
+//! settings (`binyl config`).
 //!
 //!   Uncatalogued/Artist/Artist - Year - Album/<file>   not on MusicBrainz
 //!
@@ -20,7 +23,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::commands::write::with_featured;
-use crate::{covers, tags, ui};
+use crate::{covers, tags, template, ui};
 
 struct Song {
     track_id: String,
@@ -32,7 +35,32 @@ struct Song {
 }
 
 /// Where songs MusicBrainz does not know go, with everything beside them.
-const UNCATALOGUED: &str = "Uncatalogued";
+fn uncatalogued_dir() -> &'static str {
+    &crate::config::get().folders.uncatalogued
+}
+
+fn singles_dir() -> &'static str {
+    &crate::config::get().folders.singles
+}
+
+/// An album's folder name, from the configured template.
+fn album_folder(
+    artist: Option<&str>,
+    year: Option<i64>,
+    album: &str,
+    kind: Option<&str>,
+) -> String {
+    safe(&template::render(
+        &crate::config::get().names.album,
+        &template::Values {
+            artist,
+            year,
+            album: Some(album),
+            kind,
+            ..Default::default()
+        },
+    ))
+}
 
 /// Why a song is not moved, for the summary.
 #[derive(Default)]
@@ -392,7 +420,7 @@ fn plan(
         }
 
         let to = if uncatalogued {
-            let base = root.join(UNCATALOGUED);
+            let base = root.join(uncatalogued_dir());
             // A single goes under its first main artist ("Axere"), not the
             // whole credit ("Axere & Drumglass").
             let artist = if is_single {
@@ -404,14 +432,11 @@ fn plan(
                 album_artist.clone().or(artist.clone())
             };
             match (&artist, &album) {
-                (Some(artist), Some(album)) if !is_single => {
-                    let artist = safe(artist);
-                    let year = year.map(|y| format!("{y} - ")).unwrap_or_default();
-                    base.join(&artist)
-                        .join(safe(&format!("{artist} - {year}{album}")))
-                        .join(&old_name)
-                }
-                (Some(artist), _) => base.join(safe(artist)).join("Singles").join(&old_name),
+                (Some(artist), Some(album)) if !is_single => base
+                    .join(safe(artist))
+                    .join(album_folder(Some(artist), year, album, kind.as_deref()))
+                    .join(&old_name),
+                (Some(artist), _) => base.join(safe(artist)).join(singles_dir()).join(&old_name),
                 // No tags to go by: its folder's name will do, unless that
                 // is the library itself or a top folder ("Para Clasificar").
                 _ if from.starts_with(&base) => from.clone(),
@@ -437,26 +462,51 @@ fn plan(
                 continue;
             }
             root.join(safe(&artist))
-                .join("Singles")
+                .join(singles_dir())
                 .join(format!("{}.{ext}", safe(title)))
         } else {
             let (Some(album), Some(album_artist), Some(_)) = (&album, &album_artist, &group) else {
                 left.unidentified += 1;
                 continue;
             };
-            let year = year.map(|y| format!("{y} - ")).unwrap_or_default();
+            let config = crate::config::get();
             let folder = if is_various(album_artist) {
-                root.join("Varios").join(safe(&format!("{year}{album}")))
+                root.join(&config.folders.compilations).join(album_folder(
+                    None,
+                    year,
+                    album,
+                    kind.as_deref(),
+                ))
             } else {
-                let artist = safe(album_artist);
-                root.join(&artist)
-                    .join(safe(&format!("{artist} - {year}{album}")))
+                root.join(safe(album_artist)).join(album_folder(
+                    Some(album_artist),
+                    year,
+                    album,
+                    kind.as_deref(),
+                ))
             };
             let name = match (number, title.as_ref()) {
-                (Some(n), Some(t)) if discs.unwrap_or(1) > 1 => {
-                    format!("{}-{n:02} {}.{ext}", disc.unwrap_or(1), safe(t))
+                (Some(n), Some(t)) => {
+                    let several = discs.unwrap_or(1) > 1;
+                    let pattern = if several {
+                        &config.names.disc_track
+                    } else {
+                        &config.names.track
+                    };
+                    let name = template::render(
+                        pattern,
+                        &template::Values {
+                            artist: Some(album_artist),
+                            album: Some(album),
+                            year,
+                            kind: kind.as_deref(),
+                            disc: Some(disc.unwrap_or(1)),
+                            track: Some(n),
+                            title: Some(t),
+                        },
+                    );
+                    format!("{}.{ext}", safe(&name))
                 }
-                (Some(n), Some(t)) => format!("{n:02} {}.{ext}", safe(t)),
                 // A bonus file the match left alone keeps its own name.
                 _ => old_name.clone(),
             };
@@ -516,6 +566,13 @@ fn sweep(
     managed: &HashMap<PathBuf, bool>,
     whole: bool,
 ) -> Result<Sweep> {
+    // Told to keep other files: nothing goes to the bin.
+    if crate::config::get().organize.keep_other_files {
+        return Ok(Sweep {
+            bin: Vec::new(),
+            need_covers: Vec::new(),
+        });
+    }
     let top = root.parent().unwrap_or(root);
     let mut dirs: HashSet<PathBuf> = HashSet::new();
     let add_tree = |dir: &Path, dirs: &mut HashSet<PathBuf>| {
@@ -551,7 +608,7 @@ fn sweep(
     };
     for dir in dirs {
         // Everything under Uncatalogued is kept as it is.
-        if dir.starts_with(root.join(UNCATALOGUED)) {
+        if dir.starts_with(root.join(uncatalogued_dir())) {
             continue;
         }
         let mut others = Vec::new();
@@ -664,12 +721,14 @@ fn safe(name: &str) -> String {
 /// folders) goes along when all the songs of their folder go to one same
 /// place. Nothing of theirs goes to the bin.
 fn companions(songs: &[Song]) -> Result<Vec<(PathBuf, PathBuf)>> {
+    // Told to keep other files, every song's folder brings them along.
+    let keep = crate::config::get().organize.keep_other_files;
     let mut targets: HashMap<&Path, HashSet<&Path>> = HashMap::new();
     let mut moving: HashSet<&Path> = HashSet::new();
     let mut catalogued: HashSet<&Path> = HashSet::new();
     for s in songs {
         if let (Some(from), Some(to)) = (s.from.parent(), s.to.parent()) {
-            if s.uncatalogued {
+            if s.uncatalogued || keep {
                 targets.entry(from).or_default().insert(to);
             } else {
                 catalogued.insert(from);
@@ -683,7 +742,7 @@ fn companions(songs: &[Song]) -> Result<Vec<(PathBuf, PathBuf)>> {
             continue;
         }
         let to = to.into_iter().next().unwrap_or(dir);
-        if to == dir || to.ends_with("Singles") {
+        if to == dir || to.ends_with(singles_dir()) {
             continue;
         }
         let mut others = Vec::new();

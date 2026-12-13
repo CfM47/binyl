@@ -253,6 +253,9 @@ fn report_coverless(coverless: &[String]) {
 /// Look up one front cover per album that has songs without any, and hand
 /// it to those songs. Returns the albums no cover was found for.
 fn add_covers(conn: &Connection, targets: &mut [Target]) -> Result<Vec<String>> {
+    if !crate::config::get().write.covers {
+        return Ok(Vec::new());
+    }
     let mut wanted: Vec<i64> = targets
         .iter()
         .filter(|t| !t.has_cover)

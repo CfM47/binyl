@@ -7,6 +7,7 @@ mod db;
 mod matcher;
 mod musicbrainz;
 mod tags;
+mod template;
 mod ui;
 
 use anyhow::Result;
@@ -35,12 +36,15 @@ enum Command {
     /// Every step after adding or changing music: scan, match, review, apply,
     /// write, organize, export and sync, asking before each change
     Update,
-    /// Show the settings, or set one: library, ledger
+    /// Show every setting, or set or reset one (e.g. folders.singles)
     Config {
-        /// library or ledger
+        /// The setting, as `binyl config` lists it
         key: Option<String>,
-        /// The folder
-        value: Option<PathBuf>,
+        /// Its new value
+        value: Option<String>,
+        /// Put the setting back to its default
+        #[arg(long)]
+        unset: bool,
     },
     /// Catalog a folder in place, reading tags without touching the files
     Scan {
@@ -118,14 +122,17 @@ enum Command {
     /// Studio albums to look for, by artists whose albums you mostly have
     Gaps {
         /// Share of an artist's studio albums you must have, 0 to 1
-        #[arg(long, default_value_t = 0.6)]
-        share: f64,
-        /// Mark albums from this year on as new
-        #[arg(long, default_value_t = 2022)]
-        since: i32,
-        /// Albums you have mostly below this many kbps are listed to find again
-        #[arg(long, default_value_t = 128)]
-        low: i64,
+        /// [default: gaps.share, 0.6]
+        #[arg(long)]
+        share: Option<f64>,
+        /// Mark albums from this year on as new [default: gaps.new_years
+        /// back, 3]
+        #[arg(long)]
+        since: Option<i32>,
+        /// Albums you have mostly below this many kbps are listed to find
+        /// again [default: quality.min_kbps, 128]
+        #[arg(long)]
+        low: Option<i64>,
     },
     /// Bring copies of the library on other disks up to date, one way
     ///
@@ -202,11 +209,14 @@ fn main() -> Result<()> {
     }
     let cli = Cli::parse();
     ui::init(cli.verbose, cli.yes);
+    config::init()?;
     let db_path = db::default_path()?;
     let mut conn = db::open(&db_path)?;
     match cli.command {
         Command::Update => commands::update::run(&mut conn, &db_path),
-        Command::Config { key, value } => config::run(key.as_deref(), value.as_deref()),
+        Command::Config { key, value, unset } => {
+            config::run(key.as_deref(), value.as_deref(), unset)
+        }
         Command::Scan { path, force } => {
             commands::scan::run(&mut conn, &config::library(path)?, force)?;
             commands::scan::suggest(&conn)
@@ -232,7 +242,16 @@ fn main() -> Result<()> {
             only,
             dry_run,
         } => commands::organize::run(&conn, &config::library(root)?, &only, dry_run),
-        Command::Gaps { share, since, low } => commands::gaps::run(&conn, share, since, low),
+        Command::Gaps { share, since, low } => {
+            let settings = config::get();
+            let year: i32 = chrono::Datelike::year(&chrono::Local::now());
+            commands::gaps::run(
+                &conn,
+                share.unwrap_or(settings.gaps.share),
+                since.unwrap_or(year - settings.gaps.new_years),
+                low.unwrap_or(settings.quality.min_kbps),
+            )
+        }
         Command::Sync {
             mut folders,
             name,

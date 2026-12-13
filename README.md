@@ -237,6 +237,42 @@ Both refuse to overwrite a catalog that already has songs in it. 🔒
 
 ---
 
+## ⚙️ Configuration
+
+Every setting has a sensible default; change only what you care about. 🎛️
+
+```sh
+binyl config                                   # 📋 every setting, changed ones marked
+binyl config folders.compilations "Compilations"
+binyl config names.track "{track:02} - {title}"
+binyl config quality.min_kbps 192
+binyl config names.track --unset               # ↩️ back to the default
+```
+
+| Setting | Default | What it does |
+|---|---|---|
+| `library` | | 📁 Your library folder |
+| `ledger` | | 📜 Where `export` writes the ledger |
+| `folders.compilations` | `Various Artists` | 💿 Folder for various-artist compilations |
+| `folders.singles` | `Singles` | 🎤 Folder for an artist's singles, inside the artist's folder |
+| `folders.uncatalogued` | `Uncatalogued` | ❓ Folder for songs MusicBrainz doesn't know |
+| `names.album` | `{artist} - {year} - {album}` | 🗂️ An album's folder name |
+| `names.track` | `{track:02} {title}` | 🎵 A song's file name |
+| `names.disc_track` | `{disc}-{track:02} {title}` | 💽 A song's file name on multi-disc albums |
+| `organize.keep_other_files` | `false` | 🖼️ Keep covers, booklets and other files with their songs instead of binning them |
+| `quality.min_kbps` | `128` | 🔉 Below this bitrate a song counts as poor quality (`issues`, `gaps`) |
+| `match.auto_accept` | `0.9` | 🎯 From this score on a match is taken without review |
+| `musicbrainz.contact` | | 📮 An email or URL sent with every request, as MusicBrainz asks of heavy users |
+| `gaps.share` | `0.6` | 📈 Share of an artist's studio albums you need to see the rest |
+| `gaps.new_years` | `3` | 🆕 Albums from this many years back count as new |
+| `write.covers` | `true` | 🖼️ Give songs without cover art their album's front cover |
+
+Name templates take `{artist}`, `{album}`, `{year}`, `{type}`, `{disc}`,
+`{track}` and `{title}`; `{track:02}` pads with zeros. A field with no value
+takes its separator along, so an album without a year becomes
+`Artist - Album`. ✨ Change a folder or a template and the next `organize`
+moves your files to the new scheme, showing the plan and asking first.
+
 ## 🔧 How it works
 
 <details>
@@ -258,11 +294,12 @@ replaces the file only once it is complete.
 ```
 Artist/Artist - Year - Album/01 Title.ext     albums (1-01, 2-01 on several discs)
 Artist/Singles/Title.ext                      singles and lone songs
-Varios/Year - Album/01 Title.ext              various-artist compilations
+Various Artists/Year - Album/01 Title.ext     various-artist compilations
 Uncatalogued/Artist/Artist - Year - Album/    not on MusicBrainz, names kept
 ```
 
-Folders end up with songs only: covers belong inside the songs (`write` puts
+Every folder name and the album and song templates can be changed, see
+⚙️ Configuration. Folders end up with songs only: covers belong inside the songs (`write` puts
 them there), so images, playlists, `desktop.ini` and the like go to binyl's
 bin beside the catalog, where you can take them back from. A folder keeps
 its images while a song in it still lacks a cover. Emptied folders are

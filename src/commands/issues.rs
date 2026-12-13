@@ -18,7 +18,6 @@ use crate::ui::duration;
 const SAME_TITLE: f64 = 0.85;
 /// Lengths further apart than this are a different cut or a damaged file.
 const LENGTH_SLACK_MS: i64 = 10_000;
-const LOW_KBPS: i64 = 128;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
@@ -56,7 +55,7 @@ impl Kind {
             Kind::Split => "album spread over several folders",
             Kind::Duplicate => "same song more than once",
             Kind::Encoding => "unreadable characters",
-            Kind::LowQuality => "below 128 kbps",
+            Kind::LowQuality => "low bitrate",
         }
     }
 }
@@ -502,7 +501,8 @@ fn folders(conn: &Connection, report: &mut Report) -> Result<()> {
     };
     for (folder, releases) in &by_folder {
         // Singles hold songs of many releases by design.
-        if releases.len() > 1 && !folder.ends_with("/Singles") {
+        let singles = format!("/{}", crate::config::get().folders.singles);
+        if releases.len() > 1 && !folder.ends_with(&singles) {
             report.add(
                 folder,
                 Kind::Mixed,
@@ -608,7 +608,7 @@ fn files(conn: &Connection, report: &mut Report) -> Result<()> {
             }
         }
         if let Some(k) = kbps
-            && k < LOW_KBPS
+            && k < crate::config::get().quality.min_kbps
         {
             let entry = low.entry(parent(&path)).or_insert((0, i64::MAX));
             entry.0 += 1;

@@ -38,7 +38,7 @@ pub struct Finder {
 impl Finder {
     pub fn new() -> Result<Self> {
         let http = reqwest::blocking::Client::builder()
-            .user_agent(concat!("binyl/", env!("CARGO_PKG_VERSION"), " ( ", env!("CARGO_PKG_REPOSITORY"), " )"))
+            .user_agent(crate::musicbrainz::user_agent())
             .timeout(Duration::from_secs(30))
             .build()?;
         let cache = directories::ProjectDirs::from("", "", "binyl")

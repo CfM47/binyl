@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, mpsc};
 
 use crate::db;
 
-use crate::matcher::{self, AUTO_ACCEPT, LocalTrack, PROPOSE};
+use crate::matcher::{self, LocalTrack, PROPOSE};
 use crate::musicbrainz::{Client, Release};
 
 struct Pending {
@@ -82,7 +82,7 @@ pub fn run(
             }
         };
         let (status, mbid, score, pairs) = match &best {
-            Some((r, s)) if s.score >= AUTO_ACCEPT => {
+            Some((r, s)) if s.score >= crate::config::get().matching.auto_accept => {
                 ("auto", Some(r.id.clone()), s.score, &s.pairs)
             }
             Some((r, s)) if s.score >= PROPOSE => {
@@ -425,7 +425,7 @@ fn try_groups(
         }
         if let Some((r, s)) = &best {
             candidates.push(json!({ "group": group.id, "mbid": r.id, "score": s.score }));
-            if s.score >= AUTO_ACCEPT {
+            if s.score >= crate::config::get().matching.auto_accept {
                 break;
             }
         }

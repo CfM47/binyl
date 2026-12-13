@@ -13,7 +13,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 const BASE: &str = "https://musicbrainz.org/ws/2";
-const USER_AGENT: &str = concat!("binyl/", env!("CARGO_PKG_VERSION"), " ( ", env!("CARGO_PKG_REPOSITORY"), " )");
+/// How binyl introduces itself: MusicBrainz asks for a way to reach the
+/// person behind heavy use, so a configured contact goes first.
+pub fn user_agent() -> String {
+    let contact = crate::config::get()
+        .musicbrainz
+        .contact
+        .clone()
+        .unwrap_or_else(|| env!("CARGO_PKG_REPOSITORY").to_string());
+    format!("binyl/{} ( {contact} )", env!("CARGO_PKG_VERSION"))
+}
 const MIN_GAP: Duration = Duration::from_millis(1100);
 
 pub struct Client<'a> {
@@ -172,7 +181,7 @@ impl<'a> Client<'a> {
              );",
         )?;
         let http = reqwest::blocking::Client::builder()
-            .user_agent(USER_AGENT)
+            .user_agent(user_agent())
             .timeout(Duration::from_secs(30))
             .build()?;
         Ok(Self { http, conn })

@@ -6,6 +6,7 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashSet};
 
+use crate::matcher;
 use crate::musicbrainz::Client;
 
 struct Artist {
@@ -13,6 +14,19 @@ struct Artist {
     name: String,
     owned: HashSet<String>,
     gone: HashSet<String>,
+    /// Albums you had, by title: most went before binyl identified them.
+    gone_titles: Vec<String>,
+}
+
+impl Artist {
+    fn had(&self, group: &crate::musicbrainz::ReleaseGroup) -> bool {
+        !self.owned.contains(&group.id)
+            && (self.gone.contains(&group.id)
+                || self
+                    .gone_titles
+                    .iter()
+                    .any(|t| matcher::text_similarity(t, &group.title) >= 0.85))
+    }
 }
 
 pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
@@ -44,7 +58,10 @@ pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
             .iter()
             .filter(|g| artist.owned.contains(&g.id))
             .count();
-        if have < 2 || (have as f64) < share * studio.len() as f64 {
+        let had = studio.iter().filter(|g| artist.had(g)).count();
+        // An album you had counts as one you know: it went for being badly
+        // ripped or filed, not for being unwanted.
+        if have + had < 2 || ((have + had) as f64) < share * studio.len() as f64 {
             continue;
         }
         let missing: Vec<_> = studio
@@ -56,11 +73,20 @@ pub fn run(conn: &Connection, share: f64, since: i32) -> Result<()> {
         }
         shown += 1;
         eprint!("\r");
-        println!("\n{} ({have} of {})", artist.name, studio.len());
+        let had_note = if had > 0 {
+            format!(", had {had} more")
+        } else {
+            String::new()
+        };
+        println!(
+            "\n{} (have {have} of {}{had_note})",
+            artist.name,
+            studio.len()
+        );
         for g in missing {
             let date = g.first_release_date.clone().unwrap_or_default();
             let year = date.get(..4).unwrap_or("????");
-            let note = if artist.gone.contains(&g.id) {
+            let note = if artist.had(g) {
                 " (you had it)"
             } else if !date.is_empty() && date > today {
                 " (coming)"
@@ -94,37 +120,45 @@ fn is_reissue(title: &str) -> bool {
 /// you own and the ones you had and no longer do.
 fn artists(conn: &Connection) -> Result<Vec<Artist>> {
     let mut stmt = conn.prepare(
-        "SELECT a.mbid, a.name, r.group_mbid,
+        "SELECT a.mbid, a.name, r.group_mbid, r.title,
                 EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'owned')
            FROM releases r JOIN artists a ON a.id = r.artist_id
-          WHERE a.mbid IS NOT NULL AND r.group_mbid IS NOT NULL",
+          WHERE a.mbid IS NOT NULL",
     )?;
     let mut by_id: BTreeMap<String, Artist> = BTreeMap::new();
     let rows = stmt.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
             r.get::<_, String>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, bool>(3)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, bool>(4)?,
         ))
     })?;
     for row in rows {
-        let (mbid, name, group, owned) = row?;
+        let (mbid, name, group, title, owned) = row?;
         let artist = by_id.entry(mbid.clone()).or_insert_with(|| Artist {
             mbid,
             name,
             owned: HashSet::new(),
             gone: HashSet::new(),
+            gone_titles: Vec::new(),
         });
-        if owned {
-            artist.owned.insert(group);
-        } else {
-            artist.gone.insert(group);
+        match (group, owned) {
+            (Some(g), true) => {
+                artist.owned.insert(g);
+            }
+            (Some(g), false) => {
+                artist.gone.insert(g);
+            }
+            (None, false) => artist.gone_titles.push(title),
+            // Owned but not identified: nothing to compare with.
+            (None, true) => {}
         }
     }
     let mut artists: Vec<Artist> = by_id
         .into_values()
-        .filter(|a| a.owned.len() >= 2 && a.mbid != VARIOUS)
+        .filter(|a| !a.owned.is_empty() && a.mbid != VARIOUS)
         .collect();
     artists.sort_by_key(|a| a.name.to_lowercase());
     Ok(artists)

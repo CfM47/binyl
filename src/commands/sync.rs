@@ -199,16 +199,7 @@ pub fn restore(
     }
     std::fs::copy(&snapshot, db_path)?;
     let conn = crate::db::open(db_path)?;
-    let moved = conn.execute(
-        "UPDATE files SET path = ?2 || substr(path, length(?1) + 1)
-          WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'",
-        params![marker.source, root.display().to_string()],
-    )?;
-    conn.execute(
-        "UPDATE releases SET folder = ?2 || substr(folder, length(?1) + 1)
-          WHERE substr(folder, 1, length(?1) + 1) = ?1 || '/'",
-        params![marker.source, root.display().to_string()],
-    )?;
+    let moved = move_prefix(&conn, &PathBuf::from(&marker.source), &root)?;
     println!(
         "\nCatalog restored to {}, {moved} file path(s) now under {}.",
         db_path.display(),
@@ -219,6 +210,28 @@ pub fn restore(
         root.display()
     );
     Ok(())
+}
+
+/// Every path the catalog keeps under `from`, now under `to`: songs,
+/// album folders and the source of each copy. Returns the songs moved.
+pub fn move_prefix(conn: &Connection, from: &Path, to: &Path) -> Result<usize> {
+    let (from, to) = (from.display().to_string(), to.display().to_string());
+    let moved = conn.execute(
+        "UPDATE files SET path = ?2 || substr(path, length(?1) + 1)
+          WHERE substr(path, 1, length(?1) + 1) = ?1 || '/'",
+        params![from, to],
+    )?;
+    conn.execute(
+        "UPDATE releases SET folder = ?2 || substr(folder, length(?1) + 1)
+          WHERE folder = ?1 OR substr(folder, 1, length(?1) + 1) = ?1 || '/'",
+        params![from, to],
+    )?;
+    conn.execute(
+        "UPDATE mirrors SET source = ?2 || substr(source, length(?1) + 1)
+          WHERE source = ?1 OR substr(source, 1, length(?1) + 1) = ?1 || '/'",
+        params![from, to],
+    )?;
+    Ok(moved)
 }
 
 fn plan(from: &Path, to: &Path) -> Result<Plan> {

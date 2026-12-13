@@ -81,6 +81,14 @@ new computer, `binyl restore /run/media/you/Disk/Musica ~/Music/Musica` copies
 the music back, installs that catalog and moves its paths to the new folder;
 a `binyl scan` then confirms it, history included.
 
+## Moving the library
+
+Move the folder as you like (`mv`, a file manager, another disk), then
+`binyl relocate ~/Music/Musica /new/place/Musica` points the catalog there:
+songs, album folders and copies keep their history. It first checks the
+songs are really at the new place (`--dry-run` only checks). A `binyl scan`
+of the new folder then confirms it.
+
 ## History in git
 
 `binyl export ~/binyl-ledger` writes what nothing else can give back as one

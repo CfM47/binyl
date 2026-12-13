@@ -133,6 +133,16 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
+    /// The library folder moved: point the catalog at its new place
+    Relocate {
+        /// Where the music was, e.g. ~/Music/Musica
+        from: PathBuf,
+        /// Where it is now, e.g. /data/Musica
+        to: PathBuf,
+        /// Check how many songs are found there without changing anything
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Write the catalog's history and decisions as ledger.tsv, to keep in git
     Export {
         /// Folder to write into, e.g. ~/binyl-ledger
@@ -208,6 +218,9 @@ fn main() -> Result<()> {
             root,
             dry_run,
         } => commands::sync::restore(conn, &db_path, &copy, &root, dry_run),
+        Command::Relocate { from, to, dry_run } => {
+            commands::relocate::run(&mut conn, &from, &to, dry_run)
+        }
         Command::Export { dir, commit } => commands::export::run(&conn, &dir, commit),
         Command::Import { dir, library } => {
             commands::export::import(&mut conn, &dir, library.as_deref())

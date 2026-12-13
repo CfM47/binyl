@@ -62,7 +62,13 @@ pub fn run(
         // A first copy: everything is new.
         std::path::absolute(dest)?
     } else {
-        std::fs::create_dir_all(dest)?;
+        // A mistyped disk name lands here: say which folder could not be made.
+        std::fs::create_dir_all(dest).with_context(|| {
+            format!(
+                "could not create {}: is the disk mounted, and is the name right?",
+                dest.display()
+            )
+        })?;
         dest.canonicalize()?
     };
     if dest.starts_with(&source) || source.starts_with(&dest) {

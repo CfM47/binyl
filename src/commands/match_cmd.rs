@@ -202,17 +202,35 @@ fn best_candidate(
     local: &[LocalTrack],
 ) -> Result<(Best, Vec<serde_json::Value>)> {
     let artist = crate::ascii::search_fold(&release.artist);
-    let (mut best, mut candidates) = try_groups(client, release, local, &artist)?;
-    // Compilations are credited to "Various Artists" and stylised names
-    // rarely match: when the artist got in the way, search by title alone.
-    if !artist.is_empty() && best.as_ref().is_none_or(|(_, s)| s.score < PROPOSE) {
-        let (other, more) = try_groups(client, release, local, "")?;
+    let core = matcher::strip_extras(&release.title);
+    let core = if core.is_empty() {
+        release.title.clone()
+    } else {
+        core
+    };
+    let (mut best, mut candidates) = try_groups(client, release, local, &artist, &core)?;
+    let mut retry = |title: &str, artist: &str, best: &mut Best| -> Result<()> {
+        if best.as_ref().is_some_and(|(_, s)| s.score >= PROPOSE) {
+            return Ok(());
+        }
+        let (other, more) = try_groups(client, release, local, artist, title)?;
         candidates.extend(more);
         if let Some((r, s)) = other
             && best.as_ref().is_none_or(|(_, b)| s.score > b.score)
         {
-            best = Some((r, s));
+            *best = Some((r, s));
         }
+        Ok(())
+    };
+    // The bracketed part may be the real title: "VOL.3 (THE SUBLIMINAL
+    // VERSES)" is "Vol. 3: (The Subliminal Verses)".
+    if core != release.title {
+        retry(&release.title, &artist, &mut best)?;
+    }
+    // Compilations are credited to "Various Artists" and stylised names
+    // rarely match: when the artist got in the way, search by title alone.
+    if !artist.is_empty() {
+        retry(&core, "", &mut best)?;
     }
     Ok((best, candidates))
 }
@@ -222,21 +240,16 @@ fn try_groups(
     release: &Pending,
     local: &[LocalTrack],
     artist: &str,
+    title: &str,
 ) -> Result<(Best, Vec<serde_json::Value>)> {
-    let title = matcher::strip_extras(&release.title);
-    let title = if title.is_empty() {
-        release.title.clone()
-    } else {
-        title
-    };
-    let mut groups = client.search_release_groups(artist, &title, 10)?;
+    let mut groups = client.search_release_groups(artist, title, 10)?;
     let close = |groups: &[crate::musicbrainz::ReleaseGroup]| {
         groups
             .iter()
-            .any(|g| matcher::text_similarity(&title, &g.title) >= 0.8)
+            .any(|g| matcher::text_similarity(title, &g.title) >= 0.8)
     };
     if !close(&groups) {
-        groups.extend(client.fuzzy_release_groups(artist, &title, 10)?);
+        groups.extend(client.fuzzy_release_groups(artist, title, 10)?);
     }
     // A handful of tracks may well be a single; a full folder is not. Plain
     // studio releases beat the live bootlegs and compilations that share
@@ -258,7 +271,7 @@ fn try_groups(
                 &crate::musicbrainz::credit_string(&g.artist_credit),
             )
         };
-        matcher::text_similarity(&title, &g.title)
+        matcher::text_similarity(title, &g.title)
             + type_fit
             + plain
             + artist

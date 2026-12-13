@@ -200,8 +200,10 @@ impl<'a> Client<'a> {
         title: &str,
         limit: usize,
     ) -> Result<Vec<ReleaseGroup>> {
+        // Split on punctuation too: "No.4" is the words "No" and "4" to the
+        // index, never the one word "No.4".
         let words: Vec<String> = title
-            .split_whitespace()
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
             .map(lucene_escape)
             .filter(|w| !w.is_empty())
             .map(|w| {

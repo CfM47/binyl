@@ -207,9 +207,18 @@ fn is_placeholder(title: &str) -> bool {
 pub fn text_similarity(a: &str, b: &str) -> f64 {
     let (a_full, b_full) = (normalize(a), normalize(b));
     let (a_core, b_core) = (normalize(&strip_extras(a)), normalize(&strip_extras(b)));
+    // "Periphery II" is "Periphery II: This Time It's Personal" without its
+    // subtitle. Only when one side has none: "Part 1: X" is not "Part 1: Y".
+    let head = |t: &str| normalize(&strip_extras(t.split(':').next().unwrap_or(t)));
+    let heads = if a.contains(':') != b.contains(':') {
+        strsim::normalized_levenshtein(&head(a), &head(b))
+    } else {
+        0.0
+    };
     [
         strsim::normalized_levenshtein(&a_full, &b_full),
         strsim::normalized_levenshtein(&a_core, &b_core),
+        heads,
     ]
     .into_iter()
     .fold(0.0, f64::max)
@@ -311,6 +320,8 @@ mod tests {
         assert_eq!(strip_extras("S & M Cd2"), "S & M");
         assert_eq!(strip_extras("Kill 'Em All (Remastered)"), "Kill 'Em All");
         assert!(text_similarity("Orion (Instrumental)", "Orion") > 0.99);
+        assert!(text_similarity("Periphery II", "Periphery II: This Time It's Personal") > 0.99);
+        assert!(text_similarity("Suite: Part 1", "Suite: Part 2") < 0.99);
     }
 
     #[test]

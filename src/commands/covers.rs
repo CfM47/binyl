@@ -142,8 +142,15 @@ pub fn run(
     query: &str,
     update: bool,
     all: bool,
+    force: bool,
     from: Option<&str>,
 ) -> Result<()> {
+    // Forcing over the whole library would replace every cover: say so.
+    if force && query.trim().is_empty() && !all {
+        bail!(
+            "--force replaces covers that look fine: name the albums (binyl covers \"<album>\" --update --force), or add --all for every one"
+        );
+    }
     measure_missing(conn)?;
     let albums = albums(conn, query)?;
     let min_px = config::get().covers.min_px;
@@ -151,7 +158,7 @@ pub fn run(
         return set_from(conn, &albums, query, from);
     }
     if update {
-        return fix(conn, &albums, all, min_px);
+        return fix(conn, &albums, all || force, force, min_px);
     }
 
     let mut by_problem: Vec<(Problem, Vec<&Album>)> = Vec::new();
@@ -297,7 +304,9 @@ fn albums(conn: &Connection, query: &str) -> Result<Vec<Album>> {
 
 /// Better covers from the Cover Art Archive for the albums with a problem
 /// (every album with `all`), only where the new one is bigger.
-fn fix(conn: &Connection, albums: &[Album], all: bool, min_px: i64) -> Result<()> {
+/// With `force`, the archive's cover goes in whatever its size, for covers
+/// that are the wrong picture rather than a small one.
+fn fix(conn: &Connection, albums: &[Album], all: bool, force: bool, min_px: i64) -> Result<()> {
     let chosen: Vec<&Album> = albums
         .iter()
         .filter(|a| all || a.problem(min_px).is_some())
@@ -339,13 +348,22 @@ fn fix(conn: &Connection, albums: &[Album], all: bool, min_px: i64) -> Result<()
             album.problem(min_px),
             Some(Problem::None | Problem::Some | Problem::Mixed)
         );
+        let same = album.main_cover() == Some((w, h, cover.data.len() as i64))
+            && album.problem(min_px).is_none();
         // Never a smaller cover; the same size only to complete or unify.
-        if w.min(h) > now || (incomplete && w.min(h) >= now) {
+        // Forced: any size, unless it is already the archive's picture.
+        let better = w.min(h) > now || (incomplete && w.min(h) >= now);
+        if (force && !same) || better {
+            let new = format!("{}, {} KB", px(w, h), cover.data.len() / 1024);
+            let new = if w.min(h) < now {
+                ui::warn(format!("{new} (smaller)"))
+            } else {
+                ui::good(new)
+            };
             let line = format!(
-                "{}  {} → {}",
+                "{}  {} → {new}",
                 ui::fit(&album.name, width),
                 ui::dim(album.describe()),
-                ui::good(format!("{}, {} KB", px(w, h), cover.data.len() / 1024))
             );
             plan.push((album, Rc::new(cover), line));
         } else {

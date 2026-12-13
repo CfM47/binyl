@@ -131,6 +131,10 @@ enum Command {
         /// With --update: every album, not only those with a problem
         #[arg(long)]
         all: bool,
+        /// With --update: take the archive's cover even when it is not
+        /// bigger, for covers that are the wrong picture
+        #[arg(long)]
+        force: bool,
         /// Put this image (a file or an address) in the album QUERY picks out
         #[arg(long)]
         from: Option<String>,
@@ -262,8 +266,9 @@ fn main() -> Result<()> {
             query,
             update,
             all,
+            force,
             from,
-        } => commands::covers::run(&conn, &query, update, all, from.as_deref()),
+        } => commands::covers::run(&conn, &query, update, all, force, from.as_deref()),
         Command::Gaps { share, since, low } => {
             let settings = config::get();
             let year: i32 = chrono::Datelike::year(&chrono::Local::now());

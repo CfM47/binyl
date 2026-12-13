@@ -199,6 +199,8 @@ binyl covers --update    # 🖼️ better covers from the Cover Art Archive, ask
   album. Back covers and booklets embedded in the songs stay.
 - 🔁 `binyl covers --update --all` looks for bigger covers for every album,
   not only the ones with a problem.
+- 💪 Wrong picture, right size? `binyl covers "dirt" --update --force` takes
+  the archive's cover whatever its size (smaller ones are marked in the plan).
 - 🎨 For albums the archive doesn't have, use one you found yourself:
   `binyl covers "zona militar" --from cover.jpg` (a file or a URL).
 

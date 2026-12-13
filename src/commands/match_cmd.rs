@@ -59,17 +59,24 @@ pub fn run(
         .collect();
     drop(send);
 
+    if total == 0 {
+        println!("{}", crate::ui::good("Every release has been looked up."));
+        return Ok(());
+    }
+    let bar = crate::ui::progress(total, "looking up on MusicBrainz (1 request a second)");
     let (mut auto, mut pending, mut none, mut failed) = (0, 0, 0, 0);
-    for (i, (release, found)) in results.into_iter().enumerate() {
+    for (release, found) in results {
+        bar.inc(1);
         let (best, candidates) = match found {
             Ok(found) => found,
             Err(e) => {
                 failed += 1;
-                println!(
-                    "[{}/{total}] {} - {}: {e:#}",
-                    i + 1,
-                    release.artist,
-                    release.title
+                bar_print(
+                    &bar,
+                    crate::ui::bad(format!(
+                        "failed   {} - {}: {e:#}",
+                        release.artist, release.title
+                    )),
                 );
                 continue;
             }
@@ -120,23 +127,49 @@ pub fn run(
                 )
             })
             .unwrap_or_else(|| "no candidate".into());
-        println!(
-            "[{}/{total}] {:<7} {:.2}  {} - {}  →  {found}",
-            i + 1,
-            status,
-            score,
-            release.artist,
-            release.title
-        );
+        // Auto matches need nothing from you: shown only with -v.
+        let label = match status {
+            "auto" => crate::ui::good(format!("{status:<8}")),
+            "pending" => crate::ui::warn(format!("{status:<8}")),
+            _ => crate::ui::dim(format!("{status:<8}")),
+        };
+        if status != "auto" || crate::ui::verbose() {
+            bar_print(
+                &bar,
+                format!(
+                    "{label} {score:.2}  {} - {}  {}",
+                    release.artist,
+                    release.title,
+                    crate::ui::dim(format!("→  {found}"))
+                ),
+            );
+        }
     }
+    bar.finish_and_clear();
     for worker in workers {
         worker
             .join()
             .map_err(|_| anyhow::anyhow!("a matching worker panicked"))??;
     }
     println!(
-        "\n{auto} auto, {pending} to review, {none} unmatched, {failed} failed (run again to retry)"
+        "\n{} taken, {} to review, {none} not found, {}",
+        crate::ui::good(auto),
+        if pending > 0 {
+            crate::ui::warn(pending)
+        } else {
+            pending.to_string()
+        },
+        if failed > 0 {
+            crate::ui::bad(format!("{failed} failed (run again to retry)"))
+        } else {
+            "0 failed".into()
+        }
     );
+    if pending > 0 {
+        crate::ui::next("binyl review", "decides the matches that need you");
+    } else if auto > 0 {
+        crate::ui::next("binyl apply", "takes the matches into the catalog");
+    }
     Ok(())
 }
 
@@ -423,4 +456,9 @@ fn better(
         )
     };
     key(a) < key(b)
+}
+
+/// A line above the progress bar, on stdout, so it also reaches pipes.
+fn bar_print(bar: &indicatif::ProgressBar, line: String) {
+    bar.suspend(|| println!("{line}"));
 }

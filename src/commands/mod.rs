@@ -12,4 +12,5 @@ pub mod show;
 pub mod stats;
 pub mod sync;
 pub mod unmatch;
+pub mod update;
 pub mod write;

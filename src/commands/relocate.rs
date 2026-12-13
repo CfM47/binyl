@@ -60,13 +60,26 @@ pub fn run(conn: &mut Connection, from: &Path, to: &Path, dry_run: bool) -> Resu
         println!("Nothing changed (--dry-run).");
         return Ok(());
     }
+    if !crate::ui::confirm(&format!("Point the catalog at {}?", to.display()))? {
+        return Ok(());
+    }
     let tx = conn.transaction()?;
     let moved = crate::commands::sync::move_prefix(&tx, &from, &to)?;
     tx.commit()?;
+    // The configured library follows the music.
+    let mut config = crate::config::load()?;
+    if config.library.as_deref() == Some(from.as_path()) {
+        config.library = Some(to.clone());
+        crate::config::save(&config)?;
+        println!("The configured library is now {}.", to.display());
+    }
     println!(
-        "{moved} file path(s) now under {}. Run `binyl scan {}` to check: songs not found show as gone.",
-        to.display(),
-        to.display()
+        "{}",
+        crate::ui::good(format!("{moved} file path(s) now under {}.", to.display()))
+    );
+    crate::ui::next(
+        &format!("binyl scan {}", to.display()),
+        "checks it: songs not found show as gone",
     );
     Ok(())
 }

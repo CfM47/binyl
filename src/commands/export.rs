@@ -281,7 +281,7 @@ pub fn import(conn: &mut Connection, dir: &Path, library: Option<&Path>) -> Resu
         None => {}
     }
     decide(conn, decided)?;
-    crate::commands::apply::run(conn, "", false)?;
+    crate::commands::apply::without_asking(conn)?;
     println!("Catalog rebuilt. `binyl stats` and `binyl issues` show where it stands.");
     Ok(())
 }
@@ -421,9 +421,9 @@ fn read_ledger(conn: &mut Connection, text: &str, path: &Path, home: &str) -> Re
 fn decide(conn: &Connection, decided: Vec<Decided>) -> Result<()> {
     let now = chrono::Utc::now().to_rfc3339();
     let mut client = Client::new(conn)?;
-    let total = decided.len();
-    for (i, d) in decided.into_iter().enumerate() {
-        eprint!("\rlooking up albums {}/{total}", i + 1);
+    let bar = crate::ui::progress(decided.len(), "fetching albums (MusicBrainz, 1 a second)");
+    for d in decided {
+        bar.inc(1);
         let mut release_id = d.release_id;
         if !d.songs.is_empty() {
             let marks = vec!["?"; d.songs.len()].join(",");
@@ -468,7 +468,12 @@ fn decide(conn: &Connection, decided: Vec<Decided>) -> Result<()> {
                         Some(serde_json::to_string(&remote)?),
                     );
                 }
-                Err(e) => eprintln!("\n  could not fetch {mbid}: {e:#}"),
+                Err(e) => bar.suspend(|| {
+                    println!(
+                        "{}",
+                        crate::ui::bad(format!("could not fetch {mbid}: {e:#}"))
+                    )
+                }),
             }
         }
         conn.execute(
@@ -478,9 +483,7 @@ fn decide(conn: &Connection, decided: Vec<Decided>) -> Result<()> {
             params![release_id, d.mbid, found.0, d.status, found.1, now, found.2],
         )?;
     }
-    if total > 0 {
-        eprintln!();
-    }
+    bar.finish_and_clear();
     Ok(())
 }
 

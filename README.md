@@ -21,8 +21,22 @@ binyl apply --dry-run     # take the matches into the catalog (files untouched)
 binyl write "fever" --dry-run   # what each file's tags would become
 binyl write "fever"       # write them
 binyl organize ~/Music/Musica --dry-run   # every move, before making it
-binyl sync ~/Music/Musica /run/media/you/Disk/Musica   # bring a copy up to date
+binyl sync /run/media/you/Disk/Music   # make or update a copy; `binyl sync` updates all connected
 ```
+
+Once the folders are set, most commands need no paths, and one command does
+the whole round after adding or changing music:
+
+```sh
+binyl config library ~/Music
+binyl config ledger ~/binyl-ledger
+binyl update     # scan, match, review, apply, write, organize, export, sync
+```
+
+Commands that change files or the catalog show what they will do and ask
+first; `--yes` goes ahead without asking, `--dry-run` only shows. Lists are
+cut to the first lines; `-v` shows them whole. Progress bars with the time
+left appear only in a terminal, and colours follow `NO_COLOR`.
 
 `match` looks up the album (release group) and scores every edition of it
 against your files by title, length and position: two requests per release.

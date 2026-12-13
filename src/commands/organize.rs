@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::commands::write::with_featured;
-use crate::{covers, tags};
+use crate::{covers, tags, ui};
 
 struct Song {
     track_id: String,
@@ -47,7 +47,7 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
     let root = root
         .canonicalize()
         .with_context(|| format!("no folder {}", root.display()))?;
-    let (songs, mut left, managed) = plan(conn, &root, only)?;
+    let (songs, left, managed) = plan(conn, &root, only)?;
     let sweep = sweep(&root, &songs, &managed, only.trim().is_empty())?;
     let extras = companions(&songs)?;
 
@@ -71,18 +71,27 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
             .display()
             .to_string()
     };
-    for (folder, moves) in &by_folder {
-        println!("\n{}", home(folder));
+    for (folder, moves) in by_folder.iter().take(ui::shown()) {
+        println!("\n{}", ui::heading(home(folder)));
         for (from, to) in moves {
             let name = to
                 .file_name()
                 .map(|n| n.to_string_lossy())
                 .unwrap_or_default();
-            println!("  {name:<50} ← {}", home(from));
+            println!("  {name:<50} {}", ui::dim(format!("← {}", home(from))));
         }
     }
+    if by_folder.len() > ui::shown() {
+        println!(
+            "\n{}",
+            ui::dim(format!(
+                "… and {} more folder(s) (-v shows all)",
+                by_folder.len() - ui::shown()
+            ))
+        );
+    }
     if !sweep.bin.is_empty() {
-        println!("\nOther files, to the bin:");
+        println!("\n{}", ui::heading("Other files, to the bin:"));
         let mut by_dir: BTreeMap<&Path, Vec<String>> = BTreeMap::new();
         for f in &sweep.bin {
             by_dir
@@ -90,122 +99,172 @@ pub fn run(conn: &Connection, root: &Path, only: &str, dry_run: bool) -> Result<
                 .or_default()
                 .push(f.file_name().unwrap_or_default().to_string_lossy().into());
         }
-        for (dir, names) in by_dir {
-            let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
-            let more = if names.len() > 4 {
-                format!(" … +{}", names.len() - 4)
-            } else {
-                String::new()
-            };
-            println!("  {}: {shown}{more}", home(dir));
-        }
-    }
-
-    let mut moved = 0;
-    let mut touched_dirs = HashSet::new();
-    if !dry_run {
-        for s in &songs {
-            match move_file(&s.from, &s.to) {
-                Ok(()) => {
-                    conn.execute(
-                        "UPDATE files SET path = ?2 WHERE track_id = ?1",
-                        params![s.track_id, s.to.to_string_lossy()],
-                    )?;
-                    if let Some(dir) = s.from.parent() {
-                        touched_dirs.insert(dir.to_path_buf());
-                    }
-                    moved += 1;
-                }
-                Err(e) => left
-                    .clash
-                    .push((s.from.clone(), PathBuf::from(format!("{e:#}")))),
-            }
-        }
-        // Covers, tabs, notes: kept with their uncatalogued songs.
-        for (from, to) in &extras {
-            if move_file(from, to).is_ok()
-                && let Some(dir) = from.parent()
-            {
-                touched_dirs.insert(dir.to_path_buf());
-            }
-        }
-        let bin = bin_folder()?;
-        let top = root.parent().unwrap_or(&root);
-        for file in &sweep.bin {
-            let to = bin.join(file.strip_prefix(top).unwrap_or(file));
-            if move_file(file, &to).is_ok()
-                && let Some(dir) = file.parent()
-            {
-                touched_dirs.insert(dir.to_path_buf());
-            }
-        }
-        if !sweep.bin.is_empty() {
-            println!("\nOther files are in {}", bin.display());
-        }
-        conn.execute(
-            "UPDATE releases SET folder = (
-                SELECT MIN(rtrim(rtrim(f.path, replace(f.path, '/', '')), '/')) FROM tracks t
-                  JOIN files f ON f.track_id = t.id
-                 WHERE t.release_id = releases.id AND t.status = 'owned')
-             WHERE EXISTS (SELECT 1 FROM tracks t
-                            WHERE t.release_id = releases.id AND t.status = 'owned')",
-            [],
-        )?;
-        // Deepest first, so a folder whose subfolders go empties too.
-        let mut dirs: Vec<&PathBuf> = touched_dirs.iter().collect();
-        dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-        for dir in dirs {
-            remove_empty(dir, &root);
-        }
-        let mut leftovers: Vec<&PathBuf> = touched_dirs
-            .iter()
-            .filter(|d| d.is_dir() && !has_audio(d))
+        let lines: Vec<String> = by_dir
+            .into_iter()
+            .map(|(dir, names)| {
+                let shown = names.iter().take(4).cloned().collect::<Vec<_>>().join(", ");
+                let more = if names.len() > 4 {
+                    format!(" … +{}", names.len() - 4)
+                } else {
+                    String::new()
+                };
+                format!("{}: {shown}{more}", home(dir))
+            })
             .collect();
-        leftovers.sort();
-        if !leftovers.is_empty() {
-            println!("\nFolders left with no songs, only other files (check and delete by hand):");
-            for dir in leftovers {
-                println!("  {}", home(dir));
-            }
-        }
+        ui::list(&lines);
     }
 
+    // What stays, said before anything moves.
     println!();
-    if dry_run {
-        println!(
-            "{} song(s) and {} file(s) beside uncatalogued ones would move, {} other file(s) go to the bin. Nothing moved (--dry-run).",
-            songs.len(),
-            extras.len(),
-            sweep.bin.len()
-        );
+    let beside = if extras.is_empty() {
+        String::new()
     } else {
+        format!(" (and {} file(s) beside uncatalogued ones)", extras.len())
+    };
+    println!(
+        "{} song(s) to move{beside}, {} other file(s) to the bin, {} already in place.",
+        if songs.is_empty() {
+            ui::good(0)
+        } else {
+            ui::warn(songs.len())
+        },
+        sweep.bin.len(),
+        left.in_place
+    );
+    if left.unidentified > 0 {
         println!(
-            "{moved} song(s) and {} file(s) beside uncatalogued ones moved, {} other file(s) to the bin.",
-            extras.len(),
-            sweep.bin.len()
+            "{}",
+            ui::warn(format!(
+                "{} song(s) stay where they are: not identified yet (`binyl match`, then `binyl apply`).",
+                left.unidentified
+            ))
         );
     }
     if !sweep.need_covers.is_empty() {
         println!(
-            "{} folder(s) keep their images: some songs in them have no cover yet. \
-             Run `binyl write` first, e.g. {}",
-            sweep.need_covers.len(),
-            home(&sweep.need_covers[0])
+            "{}",
+            ui::warn(format!(
+                "{} folder(s) keep their images: some songs in them have no cover yet (`binyl write` gives them one), e.g. {}",
+                sweep.need_covers.len(),
+                home(&sweep.need_covers[0])
+            ))
         );
     }
-    println!(
-        "{} already in place, {} without a name to file them by (left where they are).",
-        left.in_place, left.unidentified
-    );
-    if !left.clash.is_empty() {
-        println!("{} not moved:", left.clash.len());
-        for (from, why) in left.clash.iter().take(30) {
-            println!("  {} ({})", home(from), why.display());
+    let report_clash = |clash: &[(PathBuf, PathBuf)]| {
+        if clash.is_empty() {
+            return;
         }
-        if left.clash.len() > 30 {
-            println!("  … and {} more", left.clash.len() - 30);
+        println!(
+            "{}",
+            ui::bad(format!("{} song(s) cannot move:", clash.len()))
+        );
+        let lines: Vec<String> = clash
+            .iter()
+            .map(|(from, why)| format!("{} ({})", home(from), why.display()))
+            .collect();
+        ui::list(&lines);
+    };
+    report_clash(&left.clash);
+
+    let work = songs.len() + extras.len() + sweep.bin.len();
+    if work == 0 {
+        println!("{}", ui::good("Everything is in place."));
+        return Ok(());
+    }
+    if dry_run {
+        println!("Nothing moved (--dry-run).");
+        return Ok(());
+    }
+    if !ui::confirm(&format!(
+        "Move {} song(s) and {} other file(s)?",
+        songs.len(),
+        extras.len() + sweep.bin.len()
+    ))? {
+        return Ok(());
+    }
+
+    let mut moved = 0;
+    let mut touched_dirs = HashSet::new();
+    let mut failed = Vec::new();
+    let bar = ui::progress(work, "moving");
+    for s in &songs {
+        bar.inc(1);
+        match move_file(&s.from, &s.to) {
+            Ok(()) => {
+                conn.execute(
+                    "UPDATE files SET path = ?2 WHERE track_id = ?1",
+                    params![s.track_id, s.to.to_string_lossy()],
+                )?;
+                if let Some(dir) = s.from.parent() {
+                    touched_dirs.insert(dir.to_path_buf());
+                }
+                moved += 1;
+            }
+            Err(e) => failed.push((s.from.clone(), PathBuf::from(format!("{e:#}")))),
         }
     }
+    // Covers, tabs, notes: kept with their uncatalogued songs.
+    for (from, to) in &extras {
+        bar.inc(1);
+        if move_file(from, to).is_ok()
+            && let Some(dir) = from.parent()
+        {
+            touched_dirs.insert(dir.to_path_buf());
+        }
+    }
+    let bin = bin_folder()?;
+    let top = root.parent().unwrap_or(&root);
+    for file in &sweep.bin {
+        bar.inc(1);
+        let to = bin.join(file.strip_prefix(top).unwrap_or(file));
+        if move_file(file, &to).is_ok()
+            && let Some(dir) = file.parent()
+        {
+            touched_dirs.insert(dir.to_path_buf());
+        }
+    }
+    bar.finish_and_clear();
+    conn.execute(
+        "UPDATE releases SET folder = (
+            SELECT MIN(rtrim(rtrim(f.path, replace(f.path, '/', '')), '/')) FROM tracks t
+              JOIN files f ON f.track_id = t.id
+             WHERE t.release_id = releases.id AND t.status = 'owned')
+         WHERE EXISTS (SELECT 1 FROM tracks t
+                        WHERE t.release_id = releases.id AND t.status = 'owned')",
+        [],
+    )?;
+    // Deepest first, so a folder whose subfolders go empties too.
+    let mut dirs: Vec<&PathBuf> = touched_dirs.iter().collect();
+    dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+    for dir in dirs {
+        remove_empty(dir, &root);
+    }
+    let mut leftovers: Vec<String> = touched_dirs
+        .iter()
+        .filter(|d| d.is_dir() && !has_audio(d))
+        .map(|d| home(d))
+        .collect();
+    leftovers.sort();
+
+    println!(
+        "{}",
+        ui::good(format!(
+            "{moved} song(s) and {} other file(s) moved.",
+            extras.len() + sweep.bin.len()
+        ))
+    );
+    if !sweep.bin.is_empty() {
+        println!("Other files are in the bin: {}", bin.display());
+    }
+    if !leftovers.is_empty() {
+        println!(
+            "{}",
+            ui::warn("Folders left with no songs, only other files (check and delete by hand):")
+        );
+        ui::list(&leftovers);
+    }
+    report_clash(&failed);
+    ui::next("binyl sync", "brings the copies on other disks up to date");
     Ok(())
 }
 
@@ -225,7 +284,8 @@ fn plan(
                    SELECT a.name FROM track_artists ta JOIN artists a ON a.id = ta.artist_id
                     WHERE ta.track_id = t.id AND ta.role = 'featured' ORDER BY ta.position)),
                 (SELECT COUNT(*) FROM tracks o WHERE o.release_id = t.release_id AND o.status = 'owned'),
-                f.has_embedded_cover
+                f.has_embedded_cover,
+                (SELECT m.status FROM matches m WHERE m.release_id = r.id)
            FROM tracks t
            JOIN files f ON f.track_id = t.id
            LEFT JOIN releases r ON r.id = t.release_id
@@ -250,6 +310,7 @@ fn plan(
         Option<String>,
         i64,
         bool,
+        Option<String>,
     );
     let rows: Vec<Row> = stmt
         .query_map([], |r| {
@@ -270,6 +331,7 @@ fn plan(
                 r.get(13)?,
                 r.get(14)?,
                 r.get(15)?,
+                r.get(16)?,
             ))
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -299,6 +361,7 @@ fn plan(
         featured,
         owned_here,
         has_cover,
+        match_status,
     ) in rows
     {
         let from = PathBuf::from(&path);
@@ -319,7 +382,14 @@ fn plan(
             || owned_here == 1;
         // MusicBrainz does not know it: file it by its own tags, under
         // Uncatalogued, keeping the file's name (its tags are unchecked).
-        let uncatalogued = group.is_none();
+        // Matched but not applied yet: not ours to file until `apply`.
+        let uncatalogued = group.is_none()
+            && (release.is_none()
+                || matches!(match_status.as_deref(), Some("none") | Some("rejected")));
+        if group.is_none() && !uncatalogued {
+            left.unidentified += 1;
+            continue;
+        }
 
         let to = if uncatalogued {
             let base = root.join(UNCATALOGUED);

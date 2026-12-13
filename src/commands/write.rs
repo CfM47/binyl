@@ -17,6 +17,7 @@ use std::time::UNIX_EPOCH;
 
 use crate::covers::{Cover, Finder, sniff};
 use crate::tags::{Stack, stacked_id3v2};
+use crate::ui;
 
 /// What one file should say. `None` leaves the field as the file has it.
 #[derive(Debug, Default)]
@@ -51,22 +52,81 @@ struct Target {
     wanted: Wanted,
 }
 
+/// What one pass over the files found.
+#[derive(Default)]
+struct Outcome {
+    /// Indices of the targets whose tags change.
+    changed: Vec<usize>,
+    same: usize,
+    failed: Vec<(String, String)>,
+    /// Files of one folder share their album fields: shown once.
+    by_folder: Vec<(String, Vec<(String, Diff)>)>,
+}
+
 pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
     let mut targets = targets(conn, query)?;
     if targets.is_empty() {
-        println!("nothing to write: run `binyl apply` first.");
+        println!("Nothing to write.");
+        ui::next(
+            "binyl apply",
+            "takes accepted matches into the catalog first",
+        );
         return Ok(());
     }
     let coverless = add_covers(conn, &mut targets)?;
-    let (mut changed, mut same, mut failed) = (0, 0, Vec::new());
-    // Files of one folder share their album fields: show those once, then
-    // only what differs per song.
-    let mut by_folder: Vec<(String, Vec<(String, Diff)>)> = Vec::new();
-    for (i, target) in targets.iter().enumerate() {
-        // Every save rewrites a whole file: thousands take minutes.
-        if i % 25 == 0 {
-            eprint!("\rwriting {i}/{}", targets.len());
-        }
+    // Read everything first, so the changes are shown before any is made.
+    let all: Vec<usize> = (0..targets.len()).collect();
+    let preview = pass(conn, &targets, &all, true)?;
+    show_changes(&preview.by_folder);
+    println!();
+    let changed = preview.changed.len();
+    println!(
+        "{} file(s) to change, {} already right.",
+        if changed > 0 {
+            ui::warn(changed)
+        } else {
+            ui::good(changed)
+        },
+        preview.same
+    );
+    report_failed(&preview.failed);
+    report_coverless(&coverless);
+    if changed == 0 {
+        println!("{}", ui::good("Every file's tags match the catalog."));
+        return Ok(());
+    }
+    if dry_run {
+        println!("Nothing written (--dry-run).");
+        return Ok(());
+    }
+    if !ui::confirm(&format!("Write the tags of {changed} file(s)?"))? {
+        return Ok(());
+    }
+    let done = pass(conn, &targets, &preview.changed, false)?;
+    println!(
+        "{}",
+        ui::good(format!("{} file(s) written.", done.changed.len()))
+    );
+    report_failed(&done.failed);
+    ui::next("binyl organize", "moves the files into their folders");
+    Ok(())
+}
+
+/// Read (and unless `dry_run`, write) the tags of the chosen targets.
+fn pass(conn: &Connection, targets: &[Target], chosen: &[usize], dry_run: bool) -> Result<Outcome> {
+    let mut out = Outcome::default();
+    // Every save rewrites a whole file: thousands take minutes.
+    let bar = ui::progress(
+        chosen.len(),
+        if dry_run {
+            "reading tags"
+        } else {
+            "writing tags"
+        },
+    );
+    for &i in chosen {
+        bar.inc(1);
+        let target = &targets[i];
         let path = Path::new(&target.path);
         let parent = path
             .parent()
@@ -75,15 +135,15 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
         let diff = match write_one(path, &target.wanted, dry_run) {
             Ok(d) => d,
             Err(e) => {
-                failed.push((target.path.clone(), format!("{e:#}")));
+                out.failed.push((target.path.clone(), format!("{e:#}")));
                 continue;
             }
         };
         if diff.is_empty() {
-            same += 1;
+            out.same += 1;
             continue;
         }
-        changed += 1;
+        out.changed.push(i);
         if !dry_run {
             remember(conn, target, diff.iter().any(|(f, _, _)| *f == "cover"))?;
         }
@@ -91,14 +151,18 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_default();
-        match by_folder.last_mut() {
+        match out.by_folder.last_mut() {
             Some((folder, files)) if *folder == parent => files.push((name, diff)),
-            _ => by_folder.push((parent, vec![(name, diff)])),
+            _ => out.by_folder.push((parent, vec![(name, diff)])),
         }
     }
-    eprintln!("\rwriting {0}/{0}", targets.len());
-    for (folder, files) in &by_folder {
-        println!("\n{folder}");
+    bar.finish_and_clear();
+    Ok(out)
+}
+
+fn show_changes(by_folder: &[(String, Vec<(String, Diff)>)]) {
+    for (folder, files) in by_folder.iter().take(ui::shown()) {
+        println!("\n{}", ui::heading(folder));
         // A change made the same way to every file is said once.
         let shared = |field: &str, new: &str| {
             files.len() > 1
@@ -119,7 +183,7 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
         if !common.is_empty() {
             println!("  every file:");
             for (field, old, new) in &common {
-                println!("      {field:<18} {old}  →  {new}");
+                println!("      {field:<18} {}  →  {new}", ui::dim(old));
             }
         }
         for (name, diff) in files {
@@ -129,48 +193,61 @@ pub fn run(conn: &Connection, query: &str, dry_run: bool) -> Result<()> {
             }
             println!("  {name}");
             for (field, old, new) in own {
-                println!("      {field:<18} {}  →  {new}", show(old));
+                println!("      {field:<18} {}  →  {new}", ui::dim(show(old)));
             }
         }
     }
-
-    println!();
-    if dry_run {
+    if by_folder.len() > ui::shown() {
         println!(
-            "{changed} file(s) would change, {same} already right. Nothing written (--dry-run)."
+            "\n{}",
+            ui::dim(format!(
+                "… and {} more folder(s) (-v shows all)",
+                by_folder.len() - ui::shown()
+            ))
         );
-    } else {
-        println!("{changed} file(s) written, {same} already right.");
     }
-    if !failed.is_empty() {
-        println!(
+}
+
+fn report_failed(failed: &[(String, String)]) {
+    if failed.is_empty() {
+        return;
+    }
+    println!(
+        "{}",
+        ui::bad(format!(
             "{} file(s) skipped, their tags could not be read safely:",
             failed.len()
-        );
-        // Grouped by cause: a few causes explain hundreds of files.
-        let mut causes: Vec<(String, Vec<&str>)> = Vec::new();
-        for (path, err) in &failed {
-            let cause = err.trim_start_matches("tag not readable: ").to_string();
-            match causes.iter_mut().find(|c| c.0 == cause) {
-                Some(c) => c.1.push(path),
-                None => causes.push((cause, vec![path])),
-            }
-        }
-        causes.sort_by_key(|c| std::cmp::Reverse(c.1.len()));
-        for (cause, paths) in &causes {
-            println!("  {} × {cause}, e.g. {}", paths.len(), paths[0]);
+        ))
+    );
+    // Grouped by cause: a few causes explain hundreds of files.
+    let mut causes: Vec<(String, Vec<&str>)> = Vec::new();
+    for (path, err) in failed {
+        let cause = err.trim_start_matches("tag not readable: ").to_string();
+        match causes.iter_mut().find(|c| c.0 == cause) {
+            Some(c) => c.1.push(path),
+            None => causes.push((cause, vec![path])),
         }
     }
-    if !coverless.is_empty() {
-        println!(
-            "{} album(s) with songs left without cover, none found:",
+    causes.sort_by_key(|c| std::cmp::Reverse(c.1.len()));
+    let lines: Vec<String> = causes
+        .iter()
+        .map(|(cause, paths)| format!("{} × {cause}, e.g. {}", paths.len(), paths[0]))
+        .collect();
+    ui::list(&lines);
+}
+
+fn report_coverless(coverless: &[String]) {
+    if coverless.is_empty() {
+        return;
+    }
+    println!(
+        "{}",
+        ui::warn(format!(
+            "{} album(s) have songs without a cover, and none was found:",
             coverless.len()
-        );
-        for album in &coverless {
-            println!("  {album}");
-        }
-    }
-    Ok(())
+        ))
+    );
+    ui::list(coverless);
 }
 
 /// Look up one front cover per album that has songs without any, and hand
@@ -186,11 +263,12 @@ fn add_covers(conn: &Connection, targets: &mut [Target]) -> Result<Vec<String>> 
     if wanted.is_empty() {
         return Ok(Vec::new());
     }
-    eprintln!("looking for covers of {} album(s)…", wanted.len());
     let finder = Finder::new()?;
     let mut found: HashMap<i64, Rc<Cover>> = HashMap::new();
     let mut missing = Vec::new();
+    let bar = ui::progress(wanted.len(), "looking for covers");
     for id in wanted {
+        bar.inc(1);
         match finder.find(conn, id)? {
             Some(cover) => {
                 found.insert(id, Rc::new(cover));
@@ -198,6 +276,7 @@ fn add_covers(conn: &Connection, targets: &mut [Target]) -> Result<Vec<String>> 
             None => missing.push(id),
         }
     }
+    bar.finish_and_clear();
     for t in targets.iter_mut().filter(|t| !t.has_cover) {
         t.wanted.cover = found.get(&t.release_id).cloned();
     }

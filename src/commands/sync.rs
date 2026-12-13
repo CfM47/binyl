@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use crate::ui;
+
 /// binyl's own folder on a copy: marker, catalog snapshot, bin.
 const OWN: &str = ".binyl";
 /// FAT and exFAT keep times to two seconds.
@@ -93,10 +95,27 @@ pub fn run(
         .map(|m| m.id.clone())
         .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
 
-    let plan = plan(&source, &dest)?;
+    println!(
+        "{}",
+        ui::heading(format!(
+            "\"{name}\": {} → {}",
+            source.display(),
+            dest.display()
+        ))
+    );
+    let plan = {
+        let wait = ui::spinner("comparing the library and the copy");
+        let plan = plan(&source, &dest)?;
+        wait.finish_and_clear();
+        plan
+    };
     show(&plan);
+    let changes = plan.copy.len() + plan.update.len() + plan.rename.len() + plan.bin.len();
     if dry_run {
-        println!("\nNothing changed (--dry-run).");
+        println!("Nothing changed (--dry-run).");
+        return Ok(());
+    }
+    if changes > 0 && !ui::confirm(&format!("Bring \"{name}\" up to date?"))? {
         return Ok(());
     }
     let free = free_space(&dest)?;
@@ -137,10 +156,48 @@ pub fn run(
         ],
     )?;
     println!(
-        "\n\"{name}\" is up to date: {files} file(s), {}. Catalog snapshot in {}.",
-        human(bytes),
-        dest.join(OWN).display()
+        "{} {}",
+        ui::good(format!(
+            "\"{name}\" is up to date: {files} file(s), {}.",
+            human(bytes)
+        )),
+        ui::dim(format!("Catalog snapshot in {}.", dest.join(OWN).display()))
     );
+    Ok(())
+}
+
+/// Every copy binyl knows that is connected now; the others are named.
+pub fn run_all(conn: &Connection, source: &Path, dry_run: bool) -> Result<()> {
+    let mut stmt = conn.prepare("SELECT id, name, path FROM mirrors ORDER BY name")?;
+    let mirrors: Vec<(String, String, String)> = stmt
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    drop(stmt);
+    if mirrors.is_empty() {
+        println!("No copies yet.");
+        ui::next(
+            "binyl sync /run/media/you/Disk/Music",
+            "makes the first one on a disk",
+        );
+        return Ok(());
+    }
+    let mut first = true;
+    for (id, name, path) in mirrors {
+        let dest = Path::new(&path);
+        match read_marker(dest) {
+            Ok(Some(m)) if m.id == id => {
+                if !first {
+                    println!();
+                }
+                first = false;
+                run(conn, source, dest, None, dry_run)?;
+            }
+            _ => println!(
+                "{}",
+                ui::dim(format!("\"{name}\" is not connected ({path})."))
+            ),
+        }
+    }
     Ok(())
 }
 
@@ -182,7 +239,13 @@ pub fn restore(
     let plan = plan(&copy, &root)?;
     show(&plan);
     if dry_run {
-        println!("\nNothing changed (--dry-run).");
+        println!("Nothing changed (--dry-run).");
+        return Ok(());
+    }
+    if !ui::confirm(&format!(
+        "Copy the music into {} and install this catalog?",
+        root.display()
+    ))? {
         return Ok(());
     }
     if plan.bytes > free_space(&root)? {
@@ -307,13 +370,8 @@ fn show(plan: &Plan) {
         if items.is_empty() {
             return;
         }
-        println!("\n{title} ({}):", items.len());
-        for item in items.iter().take(40) {
-            println!("  {item}");
-        }
-        if items.len() > 40 {
-            println!("  … and {} more", items.len() - 40);
-        }
+        println!("\n{}", ui::heading(format!("{title} ({}):", items.len())));
+        ui::list(&items);
     };
     let text = |p: &PathBuf| p.display().to_string();
     section("New", plan.copy.iter().map(text).collect());
@@ -377,14 +435,16 @@ fn apply(from: &Path, to: &Path, plan: &Plan) -> Result<()> {
             .with_context(|| format!("could not move to {}", new.display()))?;
     }
     let _ = std::fs::remove_dir(&hold);
-    let total = plan.copy.len() + plan.update.len();
-    for (i, rel) in plan.copy.iter().chain(&plan.update).enumerate() {
-        eprint!("\rcopying {}/{total}", i + 1);
+    let bar = ui::bytes_progress(plan.bytes, "copying");
+    for rel in plan.copy.iter().chain(&plan.update) {
         copy_file(&from.join(rel), &to.join(rel))?;
+        bar.inc(
+            std::fs::metadata(to.join(rel))
+                .map(|m| m.len())
+                .unwrap_or(0),
+        );
     }
-    if total > 0 {
-        eprintln!();
-    }
+    bar.finish_and_clear();
     remove_empty_dirs(to)?;
     Ok(())
 }
@@ -530,8 +590,10 @@ pub fn human(bytes: u64) -> String {
     let gib = bytes as f64 / (1u64 << 30) as f64;
     if gib >= 1.0 {
         format!("{gib:.1} GiB")
-    } else {
+    } else if bytes >= 1 << 20 {
         format!("{:.0} MiB", bytes as f64 / (1u64 << 20) as f64)
+    } else {
+        format!("{:.0} KiB", bytes as f64 / 1024.0)
     }
 }
 

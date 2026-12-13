@@ -31,19 +31,16 @@ impl Artist {
 
 pub fn run(conn: &Connection, share: f64, since: i32, low: i64) -> Result<()> {
     let artists = artists(conn)?;
-    eprintln!(
-        "asking MusicBrainz for the albums of {} artist(s)…",
-        artists.len()
-    );
+    let bar = crate::ui::progress(artists.len(), "asking MusicBrainz for each artist's albums");
     let mut client = Client::new(conn)?;
     let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
     let (mut shown, mut lacking, mut new) = (0, 0, 0);
-    for (i, artist) in artists.iter().enumerate() {
-        eprint!("\r{}/{}", i + 1, artists.len());
+    for artist in &artists {
+        bar.inc(1);
         let albums = match client.artist_albums(&artist.mbid) {
             Ok(a) => a,
             Err(e) => {
-                eprintln!("\r{}: {e:#}", artist.name);
+                bar.suspend(|| println!("{}", crate::ui::bad(format!("{}: {e:#}", artist.name))));
                 continue;
             }
         };
@@ -72,35 +69,36 @@ pub fn run(conn: &Connection, share: f64, since: i32, low: i64) -> Result<()> {
             continue;
         }
         shown += 1;
-        eprint!("\r");
+        let mut text = String::new();
         let had_note = if had > 0 {
             format!(", had {had} more")
         } else {
             String::new()
         };
-        println!(
-            "\n{} (have {have} of {}{had_note})",
-            artist.name,
-            studio.len()
-        );
+        text.push_str(&format!(
+            "\n{} {}\n",
+            crate::ui::heading(&artist.name),
+            crate::ui::dim(format!("(have {have} of {}{had_note})", studio.len()))
+        ));
         for g in missing {
             let date = g.first_release_date.clone().unwrap_or_default();
             let year = date.get(..4).unwrap_or("????");
             let note = if artist.had(g) {
-                " (you had it)"
+                crate::ui::dim(" (you had it)")
             } else if !date.is_empty() && date > today {
-                " (coming)"
+                crate::ui::dim(" (coming)")
             } else if year.parse::<i32>().is_ok_and(|y| y >= since) {
                 new += 1;
-                " (new)"
+                crate::ui::good(" (new)")
             } else {
-                ""
+                String::new()
             };
             lacking += 1;
-            println!("  {year}  {}{note}", g.title);
+            text.push_str(&format!("  {year}  {}{note}\n", g.title));
         }
+        bar.suspend(|| print!("{text}"));
     }
-    eprintln!("\r");
+    bar.finish_and_clear();
     println!(
         "\n{lacking} album(s) to look for from {shown} artist(s), {new} of them since {since}."
     );

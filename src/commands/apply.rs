@@ -11,6 +11,7 @@ use crate::ascii::punctuation;
 use crate::credits::{Named, split_musicbrainz};
 use crate::matcher::Pair;
 use crate::musicbrainz::{Client, Release};
+use crate::ui;
 
 struct Ready {
     release_id: i64,
@@ -19,25 +20,41 @@ struct Ready {
 }
 
 pub fn run(conn: &mut Connection, query: &str, dry_run: bool) -> Result<()> {
+    apply(conn, query, dry_run, true)
+}
+
+/// Apply without asking, as part of a rebuild.
+pub fn without_asking(conn: &mut Connection) -> Result<()> {
+    apply(conn, "", false, false)
+}
+
+fn apply(conn: &mut Connection, query: &str, dry_run: bool, ask: bool) -> Result<()> {
     let ready = ready(conn, query)?;
     if ready.is_empty() {
-        println!("nothing to apply: run `binyl match`, then `binyl review`.");
+        println!(
+            "{}",
+            ui::good("Nothing to apply: every accepted match is in the catalog.")
+        );
         return Ok(());
     }
     let mut fetched = Vec::with_capacity(ready.len());
     {
         let mut client = Client::new(conn)?;
+        let bar = ui::progress(ready.len(), "fetching releases (MusicBrainz, 1 a second)");
         for item in ready {
+            bar.inc(1);
             let release = match item.release.clone() {
                 Some(r) => r,
                 None => client.release(&item.mbid)?,
             };
             fetched.push((item, release));
         }
+        bar.finish_and_clear();
     }
 
     let tx = conn.transaction()?;
     let (mut releases, mut tracks) = (0, 0);
+    let mut lines = Vec::new();
     for (item, release) in &fetched {
         let (before, changed) = apply_one(&tx, item, release)?;
         releases += 1;
@@ -45,21 +62,37 @@ pub fn run(conn: &mut Connection, query: &str, dry_run: bool) -> Result<()> {
         let year = original_year(release)
             .map(|y| format!(" ({y})"))
             .unwrap_or_default();
-        println!(
-            "{before}  →  {} - {}{year}  [{}], {changed} track(s)",
+        lines.push(format!(
+            "{}  →  {} - {}{year}  {}",
+            ui::dim(before),
             punctuation(&release.artist()),
             punctuation(&release.title),
-            release_type(release).unwrap_or_else(|| "?".into())
-        );
+            ui::dim(format!(
+                "[{}], {changed} track(s)",
+                release_type(release).unwrap_or_else(|| "?".into())
+            ))
+        ));
     }
+    ui::list(&lines);
+    println!(
+        "\n{releases} release(s), {tracks} track(s) to update in the catalog (files are not touched)."
+    );
     if dry_run {
-        println!(
-            "\n{releases} release(s), {tracks} track(s) would change. Nothing written (--dry-run)."
-        );
+        println!("Nothing saved (--dry-run).");
         tx.rollback()?;
-    } else {
-        tx.commit()?;
-        println!("\n{releases} release(s), {tracks} track(s) updated in the catalog.");
+        return Ok(());
+    }
+    if ask && !ui::confirm("Save these changes to the catalog?")? {
+        tx.rollback()?;
+        return Ok(());
+    }
+    tx.commit()?;
+    println!(
+        "{}",
+        ui::good(format!("{releases} release(s), {tracks} track(s) updated."))
+    );
+    if ask {
+        ui::next("binyl write", "puts the new metadata into the files' tags");
     }
     Ok(())
 }

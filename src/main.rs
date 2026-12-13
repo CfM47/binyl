@@ -1,5 +1,6 @@
 mod ascii;
 mod commands;
+mod config;
 mod covers;
 mod credits;
 mod db;
@@ -21,14 +22,30 @@ use std::path::PathBuf;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Show every line of detail, not the first few
+    #[arg(short, long, global = true)]
+    verbose: bool,
+    /// Go ahead without asking
+    #[arg(short, long, global = true)]
+    yes: bool,
 }
 
 #[derive(Subcommand)]
 enum Command {
+    /// Every step after adding or changing music: scan, match, review, apply,
+    /// write, organize, export and sync, asking before each change
+    Update,
+    /// Show the settings, or set one: library, ledger
+    Config {
+        /// library or ledger
+        key: Option<String>,
+        /// The folder
+        value: Option<PathBuf>,
+    },
     /// Catalog a folder in place, reading tags without touching the files
     Scan {
-        /// Folder to walk
-        path: PathBuf,
+        /// Folder to walk; the configured library if omitted
+        path: Option<PathBuf>,
         /// Re-read every file, not only new or modified ones. Overwrites
         /// catalog fields with what the files say
         #[arg(long)]
@@ -89,8 +106,8 @@ enum Command {
     },
     /// Move identified songs into Artist/Artist - Year - Album folders
     Organize {
-        /// Library folder to organise into, e.g. ~/Music/Musica
-        root: PathBuf,
+        /// Library folder to organise into; the configured library if omitted
+        root: Option<PathBuf>,
         /// Only songs whose path or new place contains all these words
         #[arg(long, default_value = "")]
         only: String,
@@ -110,12 +127,15 @@ enum Command {
         #[arg(long, default_value_t = 128)]
         low: i64,
     },
-    /// Bring a copy of the library on another disk up to date, one way
+    /// Bring copies of the library on other disks up to date, one way
+    ///
+    /// `binyl sync` updates every known copy that is connected;
+    /// `binyl sync DEST` one copy (made if new); `binyl sync SOURCE DEST`
+    /// names the library too.
     Sync {
-        /// The library folder, e.g. ~/Music/Musica
-        source: PathBuf,
-        /// The copy, e.g. /run/media/you/Disk/Musica (created if missing)
-        dest: PathBuf,
+        /// [SOURCE] DEST, e.g. /run/media/you/Disk/Music
+        #[arg(num_args = 0..=2)]
+        folders: Vec<PathBuf>,
         /// What to call this copy; defaults to the disk's name
         #[arg(long)]
         name: Option<String>,
@@ -145,8 +165,8 @@ enum Command {
     },
     /// Write the catalog's history and decisions as ledger.tsv, to keep in git
     Export {
-        /// Folder to write into, e.g. ~/binyl-ledger
-        dir: PathBuf,
+        /// Folder to write into; the configured ledger if omitted
+        dir: Option<PathBuf>,
         /// Also commit it, if the folder is a git repository
         #[arg(long)]
         commit: bool,
@@ -181,10 +201,16 @@ fn main() -> Result<()> {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
     let cli = Cli::parse();
+    ui::init(cli.verbose, cli.yes);
     let db_path = db::default_path()?;
     let mut conn = db::open(&db_path)?;
     match cli.command {
-        Command::Scan { path, force } => commands::scan::run(&mut conn, &path, force),
+        Command::Update => commands::update::run(&mut conn, &db_path),
+        Command::Config { key, value } => config::run(key.as_deref(), value.as_deref()),
+        Command::Scan { path, force } => {
+            commands::scan::run(&mut conn, &config::library(path)?, force)?;
+            commands::scan::suggest(&conn)
+        }
         Command::List { artist } => commands::list::run(&conn, artist.as_deref()),
         Command::Show { query } => commands::show::run(&conn, &query),
         Command::Stats => commands::stats::run(&conn),
@@ -205,14 +231,20 @@ fn main() -> Result<()> {
             root,
             only,
             dry_run,
-        } => commands::organize::run(&conn, &root, &only, dry_run),
+        } => commands::organize::run(&conn, &config::library(root)?, &only, dry_run),
         Command::Gaps { share, since, low } => commands::gaps::run(&conn, share, since, low),
         Command::Sync {
-            source,
-            dest,
+            mut folders,
             name,
             dry_run,
-        } => commands::sync::run(&conn, &source, &dest, name.as_deref(), dry_run),
+        } => {
+            let dest = folders.pop();
+            let source = config::library(folders.pop())?;
+            match dest {
+                Some(dest) => commands::sync::run(&conn, &source, &dest, name.as_deref(), dry_run),
+                None => commands::sync::run_all(&conn, &source, dry_run),
+            }
+        }
         Command::Restore {
             copy,
             root,
@@ -221,7 +253,9 @@ fn main() -> Result<()> {
         Command::Relocate { from, to, dry_run } => {
             commands::relocate::run(&mut conn, &from, &to, dry_run)
         }
-        Command::Export { dir, commit } => commands::export::run(&conn, &dir, commit),
+        Command::Export { dir, commit } => {
+            commands::export::run(&conn, &config::ledger(dir)?, commit)
+        }
         Command::Import { dir, library } => {
             commands::export::import(&mut conn, &dir, library.as_deref())
         }

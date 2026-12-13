@@ -35,10 +35,9 @@ pub fn run(conn: &mut Connection, root: &Path, force: bool) -> Result<()> {
     let mut seen = HashSet::new();
     let tx = conn.transaction()?;
 
-    for (i, path) in files.iter().enumerate() {
-        if i % 250 == 0 {
-            eprint!("\rscanning {}/{}", i, files.len());
-        }
+    let bar = crate::ui::progress(files.len(), "scanning");
+    for path in &files {
+        bar.inc(1);
         let path_str = path.to_string_lossy().to_string();
         seen.insert(path_str.clone());
         let meta = std::fs::metadata(path)?;
@@ -86,7 +85,7 @@ pub fn run(conn: &mut Connection, root: &Path, force: bool) -> Result<()> {
         };
         store(&tx, &track_id, path, &path_str, size, mtime, &tags, &now)?;
     }
-    eprintln!("\rscanning {}/{}", files.len(), files.len());
+    bar.finish_and_clear();
 
     report.gone = mark_missing(&tx, &root, &seen, &now)?;
     report.moved = relink_moves(&tx)?;
@@ -111,11 +110,32 @@ pub fn run(conn: &mut Connection, root: &Path, force: bool) -> Result<()> {
         report.gone,
         report.errors.len()
     );
-    for (path, err) in report.errors.iter().take(10) {
-        println!("  unreadable: {} ({err})", path.display());
+    if !report.errors.is_empty() {
+        println!("{}", crate::ui::bad("Unreadable:"));
+        let lines: Vec<String> = report
+            .errors
+            .iter()
+            .map(|(path, err)| format!("{} ({err})", path.display()))
+            .collect();
+        crate::ui::list(&lines);
     }
-    if report.errors.len() > 10 {
-        println!("  … and {} more", report.errors.len() - 10);
+    Ok(())
+}
+
+/// After a scan run by hand: what to do with what it found.
+pub fn suggest(conn: &Connection) -> Result<()> {
+    let unmatched: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM releases r
+          WHERE NOT EXISTS (SELECT 1 FROM matches m WHERE m.release_id = r.id)
+            AND EXISTS (SELECT 1 FROM tracks t WHERE t.release_id = r.id AND t.status = 'owned')",
+        [],
+        |r| r.get(0),
+    )?;
+    if unmatched > 0 {
+        crate::ui::next(
+            "binyl match",
+            &format!("looks up the {unmatched} release(s) not yet on MusicBrainz"),
+        );
     }
     Ok(())
 }

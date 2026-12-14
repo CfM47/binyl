@@ -172,9 +172,9 @@ enum Command {
     },
     /// Rebuild the library and catalog on a new computer from a copy
     Restore {
-        /// The copy, e.g. /run/media/you/Disk/Musica
+        /// The copy, e.g. /media/you/Backup/Music
         copy: PathBuf,
-        /// Where the library goes, e.g. ~/Music/Musica
+        /// Where the library goes, e.g. ~/Music
         root: PathBuf,
         /// Show what would be copied without copying it
         #[arg(long)]
@@ -182,9 +182,9 @@ enum Command {
     },
     /// The library folder moved: point the catalog at its new place
     Relocate {
-        /// Where the music was, e.g. ~/Music/Musica
+        /// Where the music was, e.g. ~/Music
         from: PathBuf,
-        /// Where it is now, e.g. /data/Musica
+        /// Where it is now, e.g. /data/Music
         to: PathBuf,
         /// Check how many songs are found there without changing anything
         #[arg(long)]

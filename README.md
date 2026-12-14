@@ -278,7 +278,8 @@ binyl config names.track --unset               # ↩️ back to the default
 | `library` | | 📁 Your library folder |
 | `ledger` | | 📜 Where `export` writes the ledger |
 | `folders.compilations` | `Various Artists` | 💿 Folder for various-artist compilations |
-| `folders.singles` | `Singles` | 🎤 Folder for an artist's singles, inside the artist's folder |
+| `folders.singles` | `Singles` | 🎤 Folder for singles, inside each artist's folder |
+| `organize.singles_together` | `false` | 🎶 All singles in one `folders.singles` folder at the top, as `Artist - Title.ext` (try `folders.singles Varios`) |
 | `folders.uncatalogued` | `Uncatalogued` | ❓ Folder for songs MusicBrainz doesn't know |
 | `names.album` | `{artist} - {year} - {album}` | 🗂️ An album's folder name |
 | `names.track` | `{track:02} {title}` | 🎵 A song's file name |
@@ -320,6 +321,7 @@ replaces the file only once it is complete.
 ```
 Artist/Artist - Year - Album/01 Title.ext     albums (1-01, 2-01 on several discs)
 Artist/Singles/Title.ext                      singles and lone songs
+Singles/Artist - Title.ext                    the same, with organize.singles_together
 Various Artists/Year - Album/01 Title.ext     various-artist compilations
 Uncatalogued/Artist/Artist - Year - Album/    not on MusicBrainz, names kept
 ```

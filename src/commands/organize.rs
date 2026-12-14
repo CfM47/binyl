@@ -43,6 +43,24 @@ fn singles_dir() -> &'static str {
     &crate::config::get().folders.singles
 }
 
+/// Where an artist's single goes: `base/Artist/Singles/name`, or with
+/// `organize.singles_together`, `base/Singles/Artist - name` for every artist
+/// (a kept file name that already starts with the artist keeps as it is).
+fn single_path(base: &Path, artist: &str, name: &str) -> PathBuf {
+    if crate::config::get().organize.singles_together {
+        let artist = safe(artist);
+        let named = name.to_lowercase().starts_with(&artist.to_lowercase());
+        let name = if named {
+            name.to_string()
+        } else {
+            format!("{artist} - {name}")
+        };
+        base.join(singles_dir()).join(name)
+    } else {
+        base.join(safe(artist)).join(singles_dir()).join(name)
+    }
+}
+
 /// An album's folder name, from the configured template.
 fn album_folder(
     artist: Option<&str>,
@@ -436,7 +454,7 @@ fn plan(
                     .join(safe(artist))
                     .join(album_folder(Some(artist), year, album, kind.as_deref()))
                     .join(&old_name),
-                (Some(artist), _) => base.join(safe(artist)).join(singles_dir()).join(&old_name),
+                (Some(artist), _) => single_path(&base, artist, &old_name),
                 // No tags to go by: its folder's name will do, unless that
                 // is the library itself or a top folder ("Para Clasificar").
                 _ if from.starts_with(&base) => from.clone(),
@@ -461,9 +479,7 @@ fn plan(
                 left.unidentified += 1;
                 continue;
             }
-            root.join(safe(&artist))
-                .join(singles_dir())
-                .join(format!("{}.{ext}", safe(title)))
+            single_path(root, &artist, &format!("{}.{ext}", safe(title)))
         } else {
             let (Some(album), Some(album_artist), Some(_)) = (&album, &album_artist, &group) else {
                 left.unidentified += 1;

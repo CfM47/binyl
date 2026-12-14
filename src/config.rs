@@ -55,7 +55,8 @@ impl Default for Covers {
 pub struct Folders {
     /// Various-artist compilations.
     pub compilations: String,
-    /// An artist's singles and lone songs, inside the artist's folder.
+    /// Singles and lone songs: inside each artist's folder, or at the top
+    /// of the library with organize.singles_together.
     pub singles: String,
     /// Songs MusicBrainz does not know.
     pub uncatalogued: String,
@@ -98,6 +99,9 @@ pub struct Organize {
     /// Keep covers, booklets and other files with their songs instead of
     /// sending them to the bin.
     pub keep_other_files: bool,
+    /// Every artist's singles in one folder at the top of the library
+    /// (folders.singles, as "Artist - Title"), instead of one per artist.
+    pub singles_together: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -287,6 +291,14 @@ fn check(config: &Config) -> Result<()> {
         if name.trim().is_empty() || name.contains('/') || name == "." || name == ".." {
             bail!("{key} must be a plain folder name, not {name:?}");
         }
+    }
+    let f = &config.folders;
+    if config.organize.singles_together && [&f.compilations, &f.uncatalogued].contains(&&f.singles)
+    {
+        bail!(
+            "with organize.singles_together, folders.singles needs a folder of its own, not {:?}",
+            f.singles
+        );
     }
     let unit = |key: &str, v: f64| {
         if (0.0..=1.0).contains(&v) {

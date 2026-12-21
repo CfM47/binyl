@@ -133,7 +133,37 @@ binyl update
 organize, export and sync), asking before each one that changes something.
 ⚡ Only new and changed files are read, so it is quick.
 
-### 3️⃣ Add a new place to sync
+### 3️⃣ Fix tags only, without moving anything
+
+Have a folder you keep your own way, like a `Varios` folder of
+singles, and only want its tags right? Run the first round **without
+`organize`**. Only `organize` makes folders and moves files; every step below
+leaves them where they are.
+
+```sh
+binyl scan ~/Music/Varios     # 📖 read that folder only; nothing is written
+binyl match                   # 🔍 look its songs up on MusicBrainz
+binyl review                  # 🧑‍⚖️ accept or reject the unsure matches
+binyl apply                   # ✅ take them into the catalog (files untouched)
+binyl write --dry-run         # 👀 every tag that would change, nothing saved
+binyl write                   # 🏷️ write the tags, asking first
+```
+
+A few things worth knowing:
+
+- 🚫 **Don't run `organize` or `update` afterwards.** `update` runs
+  `organize`, and `organize` moves every identified song in the catalog into
+  its place in the library, wherever it lives now. Add `--dry-run` if
+  you want to see what they would do.
+- 🔎 `match`, `apply` and `write` pick songs by artist and title, not by
+  folder: with no words they go through the whole catalog. That's why
+  `write --dry-run` comes first: check the list holds only what you expect.
+- 🏷️ A song without an album tag can't be looked up, so `write` leaves it
+  alone. `binyl stats` tells you how many are missing one.
+- 🖼️ `write` also gives songs without cover art their album's cover. For
+  tags alone: `binyl config write.covers false`.
+
+### 4️⃣ Add a new place to sync
 
 One copy is no copy. A disk dies, a laptop gets stolen. binyl
 keeps any number of copies on other disks, one way (your library is the
@@ -162,7 +192,7 @@ binyl stats     # 📊 the "copies" section says how far behind each one is
 - ⚠️ Names that differ only in case are reported, since a
   Windows-formatted disk can hold only one of them.
 
-### 4️⃣ Find what to look for
+### 5️⃣ Find what to look for
 
 You have nearly every album of your favourite bands, but you
 stopped following them a while ago. Which albums are you missing? Which came
@@ -182,7 +212,7 @@ binyl gaps --since 2020     # flag albums from 2020 on as new
 binyl gaps --low 192        # poor quality means mostly below 192 kbps
 ```
 
-### 5️⃣ Fix album covers
+### 6️⃣ Fix album covers
 
 A 200×200 thumbnail looks awful on a big screen 📺, and an album whose songs
 carry three different covers looks broken in any player. binyl finds them and
@@ -204,7 +234,7 @@ binyl covers --update    # 🖼️ better covers from the Cover Art Archive, ask
 - 🎨 For albums the archive doesn't have, use one you found yourself:
   `binyl covers "zona militar" --from cover.jpg` (a file or a URL).
 
-### 6️⃣ Move the library to another folder
+### 7️⃣ Move the library to another folder
 
 New disk, bigger partition, a different folder layout. Moving
 the files is easy; keeping their history is the point. Without telling binyl,
@@ -222,7 +252,7 @@ binyl scan                                     # ✅ should say 0 added, 0 gone
 `relocate` updates songs, album folders, copies and your configured library
 in one go. 🪄
 
-### 7️⃣ Export your data and recover it
+### 8️⃣ Export your data and recover it
 
 Your files are backed up on other disks, but the *catalog* is
 where the work lives: which album is which, what you decided in review, and
@@ -279,7 +309,7 @@ binyl config names.track --unset               # ↩️ back to the default
 | `ledger` | | 📜 Where `export` writes the ledger |
 | `folders.compilations` | `Various Artists` | 💿 Folder for various-artist compilations |
 | `folders.singles` | `Singles` | 🎤 Folder for singles, inside each artist's folder |
-| `organize.singles_together` | `false` | 🎶 All singles in one `folders.singles` folder at the top, as `Artist - Title.ext` (try `folders.singles Varios`) |
+| `organize.singles_together` | `false` | 🎶 All singles in one `folders.singles` folder at the top, as `Artist - Title.ext` (try `folders.singles Varios`). To fix only their tags, see workflow 3️⃣ |
 | `folders.uncatalogued` | `Uncatalogued` | ❓ Folder for songs MusicBrainz doesn't know |
 | `names.album` | `{artist} - {year} - {album}` | 🗂️ An album's folder name |
 | `names.track` | `{track:02} {title}` | 🎵 A song's file name |

@@ -135,13 +135,13 @@ organize, export and sync), asking before each one that changes something.
 
 ### 3️⃣ Fix tags only, without moving anything
 
-Have a folder you keep your own way, like a `Varios` folder of
+Have a folder you keep your own way, like a `Misc` folder of
 singles, and only want its tags right? Run the first round **without
 `organize`**. Only `organize` makes folders and moves files; every step below
 leaves them where they are.
 
 ```sh
-binyl scan ~/Music/Varios     # 📖 read that folder only; nothing is written
+binyl scan ~/Music/Misc       # 📖 read that folder only; nothing is written
 binyl match                   # 🔍 look its songs up on MusicBrainz
 binyl review                  # 🧑‍⚖️ accept or reject the unsure matches
 binyl apply                   # ✅ take them into the catalog (files untouched)
@@ -309,7 +309,7 @@ binyl config names.track --unset               # ↩️ back to the default
 | `ledger` | | 📜 Where `export` writes the ledger |
 | `folders.compilations` | `Various Artists` | 💿 Folder for various-artist compilations |
 | `folders.singles` | `Singles` | 🎤 Folder for singles, inside each artist's folder |
-| `organize.singles_together` | `false` | 🎶 All singles in one `folders.singles` folder at the top, as `Artist - Title.ext` (try `folders.singles Varios`). To fix only their tags, see workflow 3️⃣ |
+| `organize.singles_together` | `false` | 🎶 All singles in one `folders.singles` folder at the top, as `Artist - Title.ext` (try `folders.singles Misc`). To fix only their tags, see workflow 3️⃣ |
 | `folders.uncatalogued` | `Uncatalogued` | ❓ Folder for songs MusicBrainz doesn't know |
 | `names.album` | `{artist} - {year} - {album}` | 🗂️ An album's folder name |
 | `names.track` | `{track:02} {title}` | 🎵 A song's file name |
